@@ -6,6 +6,7 @@ import { after, before, test } from "node:test";
 import { createApp } from "../src/app.ts";
 import { parseEnv } from "../src/config/index.ts";
 import { createDb, runMigrations } from "../src/lib/db.ts";
+import { createOriginValidationMiddleware } from "../src/middlewares/security.ts";
 import { ensureSeedData } from "../src/seed.ts";
 import type { DbClient } from "../src/types/index.ts";
 
@@ -369,5 +370,87 @@ test("parseEnv fails fast on invalid production, Razorpay, or numeric configurat
   assert.throws(
     () => parseEnv({ DATABASE_URL: "mysql://localhost/db" }),
     /DATABASE_URL/,
+  );
+  assert.throws(
+    () =>
+      parseEnv({
+        NODE_ENV: "production",
+        JWT_SECRET: "a_very_long_production_secret_1234",
+        CORS_ORIGIN: "*",
+      }),
+    /CORS_ORIGIN/,
+  );
+  assert.throws(
+    () => parseEnv({ CORS_ORIGIN: "https://example.com/path" }),
+    /CORS_ORIGIN/,
+  );
+  assert.throws(
+    () => parseEnv({ TRUST_PROXY: "invalid proxy" }),
+    /TRUST_PROXY/,
+  );
+
+  const prod = parseEnv({
+    NODE_ENV: "production",
+    JWT_SECRET: "a_very_long_production_secret_1234",
+    CORS_ORIGIN: "https://app.example.com, https://admin.example.com",
+    TRUST_PROXY: "1",
+  });
+  assert.deepEqual(prod.CORS_ORIGINS, [
+    "https://app.example.com",
+    "https://admin.example.com",
+  ]);
+  assert.equal(prod.TRUST_PROXY, 1);
+});
+
+test("applies helmet security headers and cors policy", async () => {
+  const res = await fetch(`${baseUrl}/api/health`, {
+    headers: { Origin: "http://localhost:5173" },
+  });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("x-powered-by"), null);
+  assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+  assert.ok(
+    res.headers
+      .get("content-security-policy")
+      ?.includes("https://checkout.razorpay.com"),
+  );
+  assert.equal(
+    res.headers.get("access-control-allow-origin"),
+    "http://localhost:5173",
+  );
+});
+
+test("originValidation rejects unlisted origins on mutating requests in production", () => {
+  const mw = createOriginValidationMiddleware("production", [
+    "https://app.example.com",
+  ]);
+  const makeReq = (method: string, origin?: string) =>
+    ({
+      method,
+      protocol: "https",
+      headers: origin
+        ? { origin, host: "api.example.com" }
+        : { host: "api.example.com" },
+      get: (h: string) =>
+        h.toLowerCase() === "host" ? "api.example.com" : undefined,
+    }) as Parameters<typeof mw>[0];
+
+  let nextCalled = 0;
+  const next = () => {
+    nextCalled++;
+  };
+
+  // No Origin (mobile/webhook), GET, same-origin, and allowlisted Origin pass
+  mw(makeReq("POST"), {} as never, next);
+  mw(makeReq("GET", "https://evil.example.com"), {} as never, next);
+  mw(makeReq("POST", "https://api.example.com"), {} as never, next);
+  mw(makeReq("POST", "https://app.example.com"), {} as never, next);
+  assert.equal(nextCalled, 4);
+
+  // Unlisted Origin on mutating request throws 403
+  assert.throws(
+    () => mw(makeReq("POST", "https://evil.example.com"), {} as never, next),
+    (err: unknown) =>
+      err instanceof Error && (err as { status?: number }).status === 403,
   );
 });

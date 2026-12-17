@@ -41,6 +41,50 @@ const emptyToNull = (v: string | undefined) => {
 
 const optionalTrimmed = z.string().optional().transform(emptyToNull);
 
+const TRUST_PROXY_PRESETS = new Set(["loopback", "linklocal", "uniquelocal"]);
+
+function parseTrustProxy(raw: string | undefined): boolean | number | string {
+  const val = (raw ?? "false").trim();
+  if (!val || val === "false") return false;
+  if (val === "true") return true;
+  if (/^\d+$/.test(val)) return Number(val);
+  if (TRUST_PROXY_PRESETS.has(val) || /^[\da-fA-F.:/,]+$/.test(val)) return val;
+  throw new Error(
+    "TRUST_PROXY must be 'true', 'false', a hop count, or a valid IP/CIDR/preset",
+  );
+}
+
+function parseCorsOrigins(raw: string | undefined, nodeEnv: string): string[] {
+  const items = (raw ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  for (const item of items) {
+    if (item === "*") {
+      if (nodeEnv === "production") {
+        throw new Error("CORS_ORIGIN cannot be '*' in production");
+      }
+      continue;
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(item);
+    } catch {
+      throw new Error(`CORS_ORIGIN entry "${item}" is not a valid URL`);
+    }
+    if (
+      (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+      parsed.origin !== item
+    ) {
+      throw new Error(
+        `CORS_ORIGIN entry "${item}" must be an exact http(s) origin without trailing slash or path`,
+      );
+    }
+  }
+  return items;
+}
+
 const razorpayEnvSchema = z
   .object({
     NODE_ENV: z
@@ -82,6 +126,8 @@ const envSchema = razorpayEnvSchema
       "DATABASE_URL must be a valid postgres:// or postgresql:// connection string",
     ),
     PGDATA_DIR: optionalTrimmed,
+    CORS_ORIGIN: z.string().optional(),
+    TRUST_PROXY: z.string().optional(),
     SUBSCRIPTION_PRICE_RS: z.coerce
       .number()
       .int()
@@ -114,10 +160,30 @@ const envSchema = razorpayEnvSchema
         });
       }
     }
+    try {
+      parseCorsOrigins(val.CORS_ORIGIN, val.NODE_ENV);
+    } catch (err) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["CORS_ORIGIN"],
+        message: err instanceof Error ? err.message : "Invalid CORS_ORIGIN",
+      });
+    }
+    try {
+      parseTrustProxy(val.TRUST_PROXY);
+    } catch (err) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["TRUST_PROXY"],
+        message: err instanceof Error ? err.message : "Invalid TRUST_PROXY",
+      });
+    }
   })
   .transform((val) => ({
     ...val,
     JWT_SECRET: val.JWT_SECRET || "dev-influencer-platform-secret-change-me",
+    CORS_ORIGINS: parseCorsOrigins(val.CORS_ORIGIN, val.NODE_ENV),
+    TRUST_PROXY: parseTrustProxy(val.TRUST_PROXY),
   }));
 
 export type EnvConfig = z.infer<typeof envSchema>;

@@ -2,9 +2,18 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express, { type Express } from "express";
-import { REFERRAL_REWARD_RS, SUBSCRIPTION_PRICE_RS } from "./config/index.ts";
+import {
+  REFERRAL_REWARD_RS,
+  SUBSCRIPTION_PRICE_RS,
+  env,
+} from "./config/index.ts";
 import { makeAuthMiddleware } from "./middlewares/auth.ts";
 import { errorMiddleware } from "./middlewares/error.ts";
+import {
+  corsMiddleware,
+  helmetMiddleware,
+  originValidationMiddleware,
+} from "./middlewares/security.ts";
 import { createAdminCrmRoutes } from "./modules/admin-crm/admin-crm.route.ts";
 import { createAdminOpsRoutes } from "./modules/admin-ops/admin-ops.route.ts";
 import { createAuthRoutes } from "./modules/auth/auth.route.ts";
@@ -18,16 +27,11 @@ const DIST_DIR = path.resolve(__dirname, "../../frontend/dist");
 export function createApp(db: DbClient): Express {
   const app = express();
 
-  app.use((req, res, next) => {
-    res.setHeader("Access-Control-Allow-Origin", "*");
-    res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization");
-    if (req.method === "OPTIONS") {
-      res.sendStatus(204);
-      return;
-    }
-    next();
-  });
+  app.disable("x-powered-by");
+  app.set("trust proxy", env.TRUST_PROXY);
+  app.use(helmetMiddleware);
+  app.use(corsMiddleware);
+  app.use("/api", originValidationMiddleware);
 
   app.use(
     express.json({
@@ -35,15 +39,21 @@ export function createApp(db: DbClient): Express {
       verify: (req, _res, buf) => {
         (req as express.Request).rawBody = buf.toString("utf8");
       },
-    })
+    }),
   );
 
   // Public landing stats endpoint (counts only, no private details)
   app.get("/api/public/summary", async (_req, res) => {
     const [{ rows: opp }, { rows: inf }, { rows: br }] = await Promise.all([
-      db.query<{ cnt: number }>("SELECT COUNT(*)::int AS cnt FROM opportunities WHERE status = 'published'"),
-      db.query<{ cnt: number }>("SELECT COUNT(*)::int AS cnt FROM users WHERE role = 'influencer'"),
-      db.query<{ cnt: number }>("SELECT COUNT(*)::int AS cnt FROM brands WHERE status = 'active'"),
+      db.query<{ cnt: number }>(
+        "SELECT COUNT(*)::int AS cnt FROM opportunities WHERE status = 'published'",
+      ),
+      db.query<{ cnt: number }>(
+        "SELECT COUNT(*)::int AS cnt FROM users WHERE role = 'influencer'",
+      ),
+      db.query<{ cnt: number }>(
+        "SELECT COUNT(*)::int AS cnt FROM brands WHERE status = 'active'",
+      ),
     ]);
     res.json({
       publishedOpportunities: opp[0].cnt,
@@ -54,7 +64,9 @@ export function createApp(db: DbClient): Express {
     });
   });
 
-  app.get("/api/health", (_req, res) => res.json({ ok: true, dbMode: db.mode }));
+  app.get("/api/health", (_req, res) =>
+    res.json({ ok: true, dbMode: db.mode }),
+  );
 
   const requireAuth = makeAuthMiddleware(db);
   app.use("/api/auth", createAuthRoutes(db, requireAuth));
