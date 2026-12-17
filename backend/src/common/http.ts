@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 export class HttpError extends Error {
   status: number;
 
@@ -12,31 +14,46 @@ export function assertFound<T>(row: T | null | undefined, label: string): T {
   return row;
 }
 
+export function parseSchema<T extends z.ZodType>(
+  schema: T,
+  data: unknown,
+): z.infer<T> {
+  const result = schema.safeParse(data);
+  if (!result.success) {
+    throw new HttpError(
+      400,
+      result.error.issues[0]?.message || "Invalid request input",
+    );
+  }
+  return result.data;
+}
+
+const positiveIntSchema = z.coerce.number().int().positive();
+
 export function parsePositiveInt(raw: unknown, label = "ID"): number {
-  const num = Number(raw);
-  if (!Number.isInteger(num) || num <= 0) {
+  const result = positiveIntSchema.safeParse(raw);
+  if (!result.success) {
     throw new HttpError(400, `Valid ${label} is required`);
   }
-  return num;
+  return result.data;
 }
 
-export function queryString(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
-}
+export const trimmedString = (label: string) =>
+  z
+    .string({ error: `${label} is required` })
+    .trim()
+    .min(1, `${label} is required`);
 
-const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+export const optionalTrimmedString = z
+  .string()
+  .optional()
+  .transform((v) => v?.trim() ?? "");
 
-export function parseDateParam(value: unknown, fallback: string): string {
-  const str = queryString(value);
-  if (!str) return fallback;
-  if (!ISO_DATE_RE.test(str) || Number.isNaN(Date.parse(str))) {
-    throw new HttpError(400, "Dates must be valid YYYY-MM-DD strings");
-  }
-  return str;
-}
-
-export function requireString(value: unknown, label: string): string {
-  const str = typeof value === "string" ? value.trim() : "";
-  if (!str) throw new HttpError(400, `${label} is required`);
-  return str;
-}
+export const isoDateSchema = z
+  .string()
+  .trim()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, "Dates must be valid YYYY-MM-DD strings")
+  .refine(
+    (s) => !Number.isNaN(Date.parse(s)),
+    "Dates must be valid YYYY-MM-DD strings",
+  );

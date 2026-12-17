@@ -1,26 +1,49 @@
-import { requireString } from "../../common/http.ts";
+import { z } from "zod";
+import { parseSchema, trimmedString } from "../../common/http.ts";
+
+const verifyPaymentSchema = z.object({
+  orderId: trimmedString("orderId"),
+  paymentId: z.string().trim().optional(),
+  signature: z.string().trim().optional(),
+});
+
+const webhookBodySchema = z
+  .object({
+    event: z.string().trim().optional(),
+    payload: z
+      .object({
+        payment: z
+          .object({
+            entity: z
+              .object({
+                order_id: z.string().trim().optional(),
+                id: z.string().trim().optional(),
+              })
+              .optional(),
+          })
+          .optional(),
+      })
+      .optional(),
+  })
+  .loose();
 
 export function validateVerifyPayment(raw: unknown) {
-  const b = (raw || {}) as { orderId?: unknown; paymentId?: string; signature?: string };
-  return {
-    orderId: requireString(b.orderId, "orderId"),
-    paymentId: b.paymentId,
-    signature: b.signature,
-    rawPayload: JSON.stringify(b),
-  };
+  const parsed = parseSchema(verifyPaymentSchema, raw ?? {});
+  return { ...parsed, rawPayload: JSON.stringify(raw ?? {}) };
 }
 
-export function validateWebhook(body: unknown, sigHeader: unknown, rawBody?: string) {
-  const payload = (body || {}) as {
-    event?: string;
-    payload?: { payment?: { entity?: { order_id?: string; id?: string } } };
-  };
-  const entity = payload.payload?.payment?.entity;
+export function validateWebhook(
+  body: unknown,
+  sigHeader: unknown,
+  rawBody?: string,
+) {
+  const parsed = parseSchema(webhookBodySchema, body ?? {});
+  const entity = parsed.payload?.payment?.entity;
   return {
-    event: payload.event,
+    event: parsed.event,
     orderId: entity?.order_id,
     paymentId: entity?.id || `pay_wh_${Date.now()}`,
-    signature: typeof sigHeader === "string" ? sigHeader : "",
-    rawBody: rawBody || JSON.stringify(payload),
+    signature: typeof sigHeader === "string" ? sigHeader.trim() : "",
+    rawBody: rawBody || JSON.stringify(body ?? {}),
   };
 }

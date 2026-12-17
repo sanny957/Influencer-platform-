@@ -1,20 +1,29 @@
-import { HttpError, parsePositiveInt } from "../../common/http.ts";
+import { z } from "zod";
+import { parsePositiveInt, parseSchema } from "../../common/http.ts";
 
 export type OpportunityDecision = "accepted" | "passed";
 
+const respondSchema = z.object({
+  decision: z.enum(["accepted", "passed"], {
+    error: "Decision must be 'accepted' or 'passed'",
+  }),
+});
+
+const requestCompletionSchema = z.object({
+  note: z
+    .string()
+    .optional()
+    .transform((v) => v?.trim() || "Deliverables submitted for review."),
+});
+
 export function validateRespondOpportunity(rawId: unknown, rawBody: unknown) {
   const opportunityId = parsePositiveInt(rawId, "opportunity ID");
-  const decision = (rawBody as { decision?: unknown } | undefined)?.decision;
-  if (decision !== "accepted" && decision !== "passed") {
-    throw new HttpError(400, "Decision must be 'accepted' or 'passed'");
-  }
-  return { opportunityId, decision: decision as OpportunityDecision };
+  const { decision } = parseSchema(respondSchema, rawBody ?? {});
+  return { opportunityId, decision };
 }
 
 export function validateRequestCompletion(rawId: unknown, rawBody: unknown) {
   const applicationId = parsePositiveInt(rawId, "application ID");
-  const note = String(
-    (rawBody as { note?: unknown } | undefined)?.note || "Deliverables submitted for review."
-  ).trim();
+  const { note } = parseSchema(requestCompletionSchema, rawBody ?? {});
   return { applicationId, note };
 }

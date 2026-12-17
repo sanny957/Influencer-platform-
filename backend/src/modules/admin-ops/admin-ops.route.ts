@@ -15,7 +15,10 @@ import {
   validateReferralAction,
 } from "./admin-ops.validation.ts";
 
-export function createAdminOpsRoutes(db: DbClient, requireAuth: RequestHandler): Router {
+export function createAdminOpsRoutes(
+  db: DbClient,
+  requireAuth: RequestHandler,
+): Router {
   const router = Router();
   router.use(requireAuth, requireRole("admin"));
 
@@ -48,7 +51,7 @@ export function createAdminOpsRoutes(db: DbClient, requireAuth: RequestHandler):
        JOIN users ed_u ON ed_u.id = r.referred_user_id
        JOIN influencer_profiles ed_p ON ed_p.user_id = r.referred_user_id
        LEFT JOIN referral_rewards rr ON rr.referral_id = r.id
-       ORDER BY r.created_at DESC`
+       ORDER BY r.created_at DESC`,
     );
     res.json({ referrals: rows });
   });
@@ -56,7 +59,15 @@ export function createAdminOpsRoutes(db: DbClient, requireAuth: RequestHandler):
   router.patch("/referrals/rewards/:id", async (req, res) => {
     const rewardId = parsePositiveInt(req.params.id, "reward ID");
     const { action, payoutReference } = validateReferralAction(req.body);
-    res.json(await handleReferralAction(db, req.user!.id, rewardId, action, payoutReference));
+    res.json(
+      await handleReferralAction(
+        db,
+        req.user!.id,
+        rewardId,
+        action,
+        payoutReference,
+      ),
+    );
   });
 
   router.get("/reports", async (req, res) => {
@@ -68,12 +79,18 @@ export function createAdminOpsRoutes(db: DbClient, requireAuth: RequestHandler):
     const { from, to } = validateDateRange(req.query);
     const csv = await exportRevenueCsv(db, from, to);
     res.setHeader("Content-Type", "text/csv; charset=utf-8");
-    res.setHeader("Content-Disposition", 'attachment; filename="platform-revenue-report.csv"');
+    res.setHeader(
+      "Content-Disposition",
+      'attachment; filename="platform-revenue-report.csv"',
+    );
     res.send(csv);
   });
 
   router.post("/notifications/read-all", async (req, res) => {
-    await db.query("UPDATE notifications SET is_read = TRUE WHERE user_id = $1", [req.user!.id]);
+    await db.query(
+      "UPDATE notifications SET is_read = TRUE WHERE user_id = $1",
+      [req.user!.id],
+    );
     res.json({ ok: true });
   });
 

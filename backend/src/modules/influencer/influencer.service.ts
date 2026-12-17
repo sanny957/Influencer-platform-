@@ -1,4 +1,9 @@
-import { awardPoints, getActiveSubscription, logAudit, notifyAdmins } from "../../common/domain.ts";
+import {
+  awardPoints,
+  getActiveSubscription,
+  logAudit,
+  notifyAdmins,
+} from "../../common/domain.ts";
 import { HttpError, assertFound } from "../../common/http.ts";
 import { SUBSCRIPTION_PRICE_RS } from "../../config/index.ts";
 import type { DbClient } from "../../types/index.ts";
@@ -18,7 +23,10 @@ interface InfluencerOpportunityRow {
   [key: string]: unknown;
 }
 
-export async function listInfluencerOpportunities(db: DbClient, userId: number) {
+export async function listInfluencerOpportunities(
+  db: DbClient,
+  userId: number,
+) {
   const [activeSub, { rows }] = await Promise.all([
     getActiveSubscription(db, userId),
     db.query<InfluencerOpportunityRow>(
@@ -28,7 +36,7 @@ export async function listInfluencerOpportunities(db: DbClient, userId: number) 
        JOIN brands b ON b.id = o.brand_id
        LEFT JOIN applications a ON a.opportunity_id = o.id AND a.influencer_user_id = $1
        WHERE o.status = 'published' ORDER BY o.created_at DESC`,
-      [userId]
+      [userId],
     ),
   ]);
 
@@ -54,50 +62,63 @@ export async function listInfluencerOpportunities(db: DbClient, userId: number) 
   if (rows.length > 0) {
     await db.query(
       "INSERT INTO opportunity_views (opportunity_id, user_id) SELECT id, $1 FROM opportunities WHERE status = 'published' ON CONFLICT DO NOTHING",
-      [userId]
+      [userId],
     );
   }
 
-  return { isSubscribed: true, totalAvailable: rows.length, opportunities: rows.map((o) => ({ ...o, locked: false })) };
+  return {
+    isSubscribed: true,
+    totalAvailable: rows.length,
+    opportunities: rows.map((o) => ({ ...o, locked: false })),
+  };
 }
 
 export async function respondToOpportunity(
   db: DbClient,
   userId: number,
   opportunityId: number,
-  decision: OpportunityDecision
+  decision: OpportunityDecision,
 ) {
   if (!(await getActiveSubscription(db, userId))) {
     throw new HttpError(
       402,
-      `Active ₹${SUBSCRIPTION_PRICE_RS} subscription required before accepting or passing opportunities`
+      `Active ₹${SUBSCRIPTION_PRICE_RS} subscription required before accepting or passing opportunities`,
     );
   }
 
   const application = await db.transaction(async (tx) => {
-    const { rows: oppRows } = await tx.query<{ id: number; title: string; brand_name: string }>(
+    const { rows: oppRows } = await tx.query<{
+      id: number;
+      title: string;
+      brand_name: string;
+    }>(
       "SELECT o.id, o.title, b.name AS brand_name FROM opportunities o JOIN brands b ON b.id = o.brand_id WHERE o.id = $1 AND o.status = 'published'",
-      [opportunityId]
+      [opportunityId],
     );
     const opp = assertFound(oppRows[0], "Published opportunity");
 
     const { rows: existing } = await tx.query<{ id: number; decision: string }>(
       "SELECT id, decision FROM applications WHERE opportunity_id = $1 AND influencer_user_id = $2",
-      [opportunityId, userId]
+      [opportunityId, userId],
     );
-    if (existing.length > 0) throw new HttpError(409, `You already ${existing[0].decision} this opportunity`);
+    if (existing.length > 0)
+      throw new HttpError(
+        409,
+        `You already ${existing[0].decision} this opportunity`,
+      );
 
     const stage = decision === "accepted" ? "Applications Received" : "Passed";
     const { rows: appRows } = await tx.query<{ id: number }>(
       "INSERT INTO applications (opportunity_id, influencer_user_id, decision, stage) VALUES ($1, $2, $3, $4) RETURNING *",
-      [opportunityId, userId, decision, stage]
+      [opportunityId, userId, decision, stage],
     );
     const app = appRows[0];
 
     if (decision === "accepted") {
-      await tx.query("UPDATE scorecards SET accepted_campaigns = accepted_campaigns + 1, updated_at = NOW() WHERE user_id = $1", [
-        userId,
-      ]);
+      await tx.query(
+        "UPDATE scorecards SET accepted_campaigns = accepted_campaigns + 1, updated_at = NOW() WHERE user_id = $1",
+        [userId],
+      );
       await awardPoints(tx, {
         userId,
         applicationId: app.id,
@@ -108,30 +129,45 @@ export async function respondToOpportunity(
         tx,
         "new_opportunity_acceptance",
         "New Opportunity Acceptance",
-        `Creator #${userId} accepted "${opp.title}" (${opp.brand_name}).`
+        `Creator #${userId} accepted "${opp.title}" (${opp.brand_name}).`,
       );
     }
 
-    await logAudit(tx, userId, `opportunity_${decision}`, "application", app.id, opp.title);
+    await logAudit(
+      tx,
+      userId,
+      `opportunity_${decision}`,
+      "application",
+      app.id,
+      opp.title,
+    );
     return app;
   });
 
   return { application };
 }
 
-export async function requestCompletion(db: DbClient, userId: number, applicationId: number, note: string) {
+export async function requestCompletion(
+  db: DbClient,
+  userId: number,
+  applicationId: number,
+  note: string,
+) {
   const { rows } = await db.query<{ id: number; title: string }>(
     "SELECT a.id, o.title FROM applications a JOIN opportunities o ON o.id = a.opportunity_id WHERE a.id = $1 AND a.influencer_user_id = $2 AND a.decision = 'accepted'",
-    [applicationId, userId]
+    [applicationId, userId],
   );
   const app = assertFound(rows[0], "Application");
 
-  await db.query("UPDATE applications SET progress_note = $1, updated_at = NOW() WHERE id = $2", [note, applicationId]);
+  await db.query(
+    "UPDATE applications SET progress_note = $1, updated_at = NOW() WHERE id = $2",
+    [note, applicationId],
+  );
   await notifyAdmins(
     db,
     "campaign_completion_request",
     "Campaign Completion Request",
-    `Creator #${userId} requested completion review for "${app.title}".`
+    `Creator #${userId} requested completion review for "${app.title}".`,
   );
   return { ok: true };
 }
@@ -152,31 +188,44 @@ export async function getInfluencerDashboard(db: DbClient, userId: number) {
   ] = await Promise.all([
     getActiveSubscription(db, userId),
     db.query("SELECT * FROM influencer_profiles WHERE user_id = $1", [userId]),
-    db.query<{ cnt: number }>("SELECT COUNT(*)::int AS cnt FROM opportunities WHERE status = 'published'"),
-    db.query<{ accepted_total: number; completed_total: number; pending_total: number }>(
+    db.query<{ cnt: number }>(
+      "SELECT COUNT(*)::int AS cnt FROM opportunities WHERE status = 'published'",
+    ),
+    db.query<{
+      accepted_total: number;
+      completed_total: number;
+      pending_total: number;
+    }>(
       `SELECT
          COUNT(*) FILTER (WHERE decision = 'accepted')::int AS accepted_total,
          COUNT(*) FILTER (WHERE stage = 'Completed')::int AS completed_total,
          COUNT(*) FILTER (WHERE decision = 'accepted' AND stage IN ('Applications Received', 'Shortlisted'))::int AS pending_total
        FROM applications WHERE influencer_user_id = $1`,
-      [userId]
+      [userId],
     ),
     db.query<{ total_points: number; current_medal_code: string }>(
       "SELECT total_points, current_medal_code FROM scorecards WHERE user_id = $1",
-      [userId]
+      [userId],
     ),
-    db.query<{ id: number; code: string; name: string; min_points: number; rank_order: number }>(
-      "SELECT * FROM medals ORDER BY rank_order ASC"
+    db.query<{
+      id: number;
+      code: string;
+      name: string;
+      min_points: number;
+      rank_order: number;
+    }>("SELECT * FROM medals ORDER BY rank_order ASC"),
+    db.query(
+      "SELECT * FROM points_transactions WHERE user_id = $1 ORDER BY created_at DESC LIMIT 25",
+      [userId],
     ),
-    db.query("SELECT * FROM points_transactions WHERE user_id = $1 ORDER BY created_at DESC LIMIT 25", [userId]),
     db.query<{ earned_rs: number }>(
       "SELECT COALESCE(SUM(amount_rs) FILTER (WHERE status IN ('approved', 'paid')), 0)::int AS earned_rs FROM referral_rewards WHERE referrer_user_id = $1",
-      [userId]
+      [userId],
     ),
     db.query(
       `SELECT p.full_name, p.instagram_username, p.niche, s.total_points, s.current_medal_code, s.completed_campaigns
        FROM scorecards s JOIN influencer_profiles p ON p.user_id = s.user_id JOIN users u ON u.id = s.user_id
-       WHERE u.status = 'active' ORDER BY s.total_points DESC, s.completed_campaigns DESC LIMIT 10`
+       WHERE u.status = 'active' ORDER BY s.total_points DESC, s.completed_campaigns DESC LIMIT 10`,
     ),
     db.query(
       `SELECT a.*, o.title, o.platform, o.compensation, o.deadline, b.name AS brand_name,
@@ -184,13 +233,17 @@ export async function getInfluencerDashboard(db: DbClient, userId: number) {
        FROM applications a JOIN opportunities o ON o.id = a.opportunity_id JOIN brands b ON b.id = o.brand_id
        LEFT JOIN campaign_feedback cf ON cf.application_id = a.id
        WHERE a.influencer_user_id = $1 ORDER BY a.updated_at DESC`,
-      [userId]
+      [userId],
     ),
-    db.query("SELECT * FROM notifications WHERE user_id = $1 ORDER BY created_at DESC LIMIT 30", [userId]),
+    db.query(
+      "SELECT * FROM notifications WHERE user_id = $1 ORDER BY created_at DESC LIMIT 30",
+      [userId],
+    ),
   ]);
 
   const sc = scRows[0] || { total_points: 0, current_medal_code: "BRONZE" };
-  const currentMedal = medals.find((m) => m.code === sc.current_medal_code) || medals[0];
+  const currentMedal =
+    medals.find((m) => m.code === sc.current_medal_code) || medals[0];
   const nextMedal = medals.find((m) => m.min_points > sc.total_points) || null;
   const progressPct =
     nextMedal && currentMedal
@@ -198,8 +251,12 @@ export async function getInfluencerDashboard(db: DbClient, userId: number) {
           100,
           Math.max(
             0,
-            Math.round(((sc.total_points - currentMedal.min_points) / Math.max(1, nextMedal.min_points - currentMedal.min_points)) * 100)
-          )
+            Math.round(
+              ((sc.total_points - currentMedal.min_points) /
+                Math.max(1, nextMedal.min_points - currentMedal.min_points)) *
+                100,
+            ),
+          ),
         )
       : 100;
 
@@ -216,7 +273,11 @@ export async function getInfluencerDashboard(db: DbClient, userId: number) {
       currentMedal: currentMedal?.name || "Bronze Medal",
       currentMedalCode: sc.current_medal_code,
       nextMedal: nextMedal
-        ? { name: nextMedal.name, minPoints: nextMedal.min_points, pointsNeeded: nextMedal.min_points - sc.total_points }
+        ? {
+            name: nextMedal.name,
+            minPoints: nextMedal.min_points,
+            pointsNeeded: nextMedal.min_points - sc.total_points,
+          }
         : null,
       progressPct,
       referralEarningsRs: refEarnings[0].earned_rs,
@@ -231,7 +292,10 @@ export async function getInfluencerDashboard(db: DbClient, userId: number) {
 
 export async function getInfluencerReferrals(db: DbClient, userId: number) {
   const [{ rows: prof }, { rows: referrals }] = await Promise.all([
-    db.query<{ referral_code: string }>("SELECT referral_code FROM influencer_profiles WHERE user_id = $1", [userId]),
+    db.query<{ referral_code: string }>(
+      "SELECT referral_code FROM influencer_profiles WHERE user_id = $1",
+      [userId],
+    ),
     db.query<{
       id: number;
       referral_status: string;
@@ -252,7 +316,7 @@ export async function getInfluencerReferrals(db: DbClient, userId: number) {
        JOIN influencer_profiles ip ON ip.user_id = r.referred_user_id
        LEFT JOIN referral_rewards rr ON rr.referral_id = r.id
        WHERE r.referrer_user_id = $1 ORDER BY r.created_at DESC`,
-      [userId]
+      [userId],
     ),
   ]);
 

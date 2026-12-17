@@ -7,9 +7,15 @@ import {
   handleRazorpayWebhook,
   verifySubscriptionPayment,
 } from "./subscriptions.service.ts";
-import { validateVerifyPayment, validateWebhook } from "./subscriptions.validation.ts";
+import {
+  validateVerifyPayment,
+  validateWebhook,
+} from "./subscriptions.validation.ts";
 
-export function createSubscriptionsRoutes(db: DbClient, requireAuth: RequestHandler): Router {
+export function createSubscriptionsRoutes(
+  db: DbClient,
+  requireAuth: RequestHandler,
+): Router {
   const router = Router();
   const influencerOnly = [requireAuth, requireRole("influencer")];
 
@@ -22,11 +28,21 @@ export function createSubscriptionsRoutes(db: DbClient, requireAuth: RequestHand
   });
 
   router.post("/verify", ...influencerOnly, async (req, res) => {
-    res.json(await verifySubscriptionPayment(db, req.user!.id, validateVerifyPayment(req.body)));
+    res.json(
+      await verifySubscriptionPayment(
+        db,
+        req.user!.id,
+        validateVerifyPayment(req.body),
+      ),
+    );
   });
 
   router.post("/webhook", async (req, res) => {
-    const input = validateWebhook(req.body, req.headers["x-razorpay-signature"], req.rawBody);
+    const input = validateWebhook(
+      req.body,
+      req.headers["x-razorpay-signature"],
+      req.rawBody,
+    );
     res.json(await handleRazorpayWebhook(db, input));
   });
 

@@ -1,9 +1,5 @@
 import { Router, type RequestHandler } from "express";
-import {
-  assertFound,
-  parsePositiveInt,
-  requireString,
-} from "../../common/http.ts";
+import { assertFound, parsePositiveInt } from "../../common/http.ts";
 import { requireRole } from "../../middlewares/auth.ts";
 import type { DbClient } from "../../types/index.ts";
 import {
@@ -21,8 +17,10 @@ import {
 } from "./admin-crm.service.ts";
 import {
   validateBrandPayload,
+  validateContactMessage,
   validateInfluencerFilters,
   validateInfluencerStatus,
+  validateNote,
   validateOpportunityPayload,
   validateOpportunityStatus,
   validatePipelineFilters,
@@ -57,12 +55,7 @@ export function createAdminCrmRoutes(
     res
       .status(201)
       .json(
-        await addInfluencerNote(
-          db,
-          req.user!.id,
-          id,
-          requireString(req.body?.note, "Note"),
-        ),
+        await addInfluencerNote(db, req.user!.id, id, validateNote(req.body)),
       );
   });
 
@@ -73,7 +66,7 @@ export function createAdminCrmRoutes(
         db,
         req.user!.id,
         id,
-        requireString(req.body?.message, "Message"),
+        validateContactMessage(req.body),
       ),
     );
   });

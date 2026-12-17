@@ -6,9 +6,17 @@ import {
   qualifyReferralOnSubscription,
 } from "../../common/domain.ts";
 import { HttpError, assertFound } from "../../common/http.ts";
-import { SUBSCRIPTION_DAYS, SUBSCRIPTION_PRICE_RS, getRazorpayConfig } from "../../config/index.ts";
+import {
+  SUBSCRIPTION_DAYS,
+  SUBSCRIPTION_PRICE_RS,
+  getRazorpayConfig,
+} from "../../config/index.ts";
 import { timingSafeEqualStr } from "../../lib/crypto.ts";
-import type { DbClient, QueryExecutor, SubscriptionRow } from "../../types/index.ts";
+import type {
+  DbClient,
+  QueryExecutor,
+  SubscriptionRow,
+} from "../../types/index.ts";
 
 interface PaymentRow {
   id: number;
@@ -24,11 +32,19 @@ interface PaymentRow {
   webhook_verified: boolean;
 }
 
-async function createRazorpayOrder(keyId: string, keySecret: string, amountPaise: number, receipt: string) {
+async function createRazorpayOrder(
+  keyId: string,
+  keySecret: string,
+  amountPaise: number,
+  receipt: string,
+) {
   const auth = Buffer.from(`${keyId}:${keySecret}`).toString("base64");
   const resp = await fetch("https://api.razorpay.com/v1/orders", {
     method: "POST",
-    headers: { Authorization: `Basic ${auth}`, "Content-Type": "application/json" },
+    headers: {
+      Authorization: `Basic ${auth}`,
+      "Content-Type": "application/json",
+    },
     body: JSON.stringify({ amount: amountPaise, currency: "INR", receipt }),
   });
   if (!resp.ok) throw new HttpError(502, "Razorpay order creation failed");
@@ -37,74 +53,107 @@ async function createRazorpayOrder(keyId: string, keySecret: string, amountPaise
 
 async function activateOrder(
   tx: QueryExecutor,
-  params: { orderId: string; paymentId: string; signature: string; webhookVerified: boolean; rawPayload: string }
+  params: {
+    orderId: string;
+    paymentId: string;
+    signature: string;
+    webhookVerified: boolean;
+    rawPayload: string;
+  },
 ) {
-  const { rows: payRows } = await tx.query<PaymentRow>("SELECT * FROM payments WHERE order_id = $1", [
-    params.orderId,
-  ]);
+  const { rows: payRows } = await tx.query<PaymentRow>(
+    "SELECT * FROM payments WHERE order_id = $1",
+    [params.orderId],
+  );
   const payment = payRows[0];
   if (!payment) return null;
 
   if (payment.status === "verified") {
     if (params.webhookVerified && !payment.webhook_verified) {
-      await tx.query("UPDATE payments SET webhook_verified = TRUE WHERE id = $1", [payment.id]);
+      await tx.query(
+        "UPDATE payments SET webhook_verified = TRUE WHERE id = $1",
+        [payment.id],
+      );
     }
-    const { rows } = await tx.query<SubscriptionRow>("SELECT * FROM subscriptions WHERE id = $1", [
-      payment.subscription_id,
-    ]);
+    const { rows } = await tx.query<SubscriptionRow>(
+      "SELECT * FROM subscriptions WHERE id = $1",
+      [payment.subscription_id],
+    );
     return { payment, subscription: rows[0] };
   }
 
   await tx.query(
     "UPDATE payments SET payment_id = $1, signature = $2, status = 'verified', webhook_verified = $3, raw_payload = $4 WHERE id = $5",
-    [params.paymentId, params.signature, params.webhookVerified, params.rawPayload, payment.id]
+    [
+      params.paymentId,
+      params.signature,
+      params.webhookVerified,
+      params.rawPayload,
+      payment.id,
+    ],
   );
 
   // Extend from active expiry on renewal rather than forfeiting remaining days.
   const { rows: active } = await tx.query<{ expires_at: string }>(
     "SELECT expires_at FROM subscriptions WHERE user_id = $1 AND status = 'active' AND expires_at > NOW() ORDER BY expires_at DESC LIMIT 1",
-    [payment.user_id]
+    [payment.user_id],
   );
   const startsExpr = active[0] ? "$2::timestamptz" : "NOW()";
   const expiresExpr = active[0]
     ? `$2::timestamptz + INTERVAL '${SUBSCRIPTION_DAYS} days'`
     : `NOW() + INTERVAL '${SUBSCRIPTION_DAYS} days'`;
-  const subParams = active[0] ? [payment.subscription_id, active[0].expires_at] : [payment.subscription_id];
+  const subParams = active[0]
+    ? [payment.subscription_id, active[0].expires_at]
+    : [payment.subscription_id];
 
   if (active[0]) {
-    await tx.query("UPDATE subscriptions SET status = 'expired' WHERE user_id = $1 AND status = 'active'", [
-      payment.user_id,
-    ]);
+    await tx.query(
+      "UPDATE subscriptions SET status = 'expired' WHERE user_id = $1 AND status = 'active'",
+      [payment.user_id],
+    );
   }
 
   const { rows: subRows } = await tx.query<SubscriptionRow>(
     `UPDATE subscriptions SET status = 'active', starts_at = ${startsExpr}, expires_at = ${expiresExpr} WHERE id = $1 RETURNING *`,
-    subParams
+    subParams,
   );
 
   await qualifyReferralOnSubscription(tx, payment.user_id);
   await notifyAdmins(
     tx,
     "new_subscription",
-    payment.is_simulated ? `Simulated ₹${SUBSCRIPTION_PRICE_RS} Subscription` : `Verified ₹${SUBSCRIPTION_PRICE_RS} Subscription`,
-    `User #${payment.user_id} activated Creator Pass ₹${SUBSCRIPTION_PRICE_RS} (${payment.gateway}).`
+    payment.is_simulated
+      ? `Simulated ₹${SUBSCRIPTION_PRICE_RS} Subscription`
+      : `Verified ₹${SUBSCRIPTION_PRICE_RS} Subscription`,
+    `User #${payment.user_id} activated Creator Pass ₹${SUBSCRIPTION_PRICE_RS} (${payment.gateway}).`,
   );
-  await logAudit(tx, payment.user_id, "subscription_activated", "subscription", payment.subscription_id, payment.gateway);
+  await logAudit(
+    tx,
+    payment.user_id,
+    "subscription_activated",
+    "subscription",
+    payment.subscription_id,
+    payment.gateway,
+  );
   return { payment, subscription: subRows[0] };
 }
 
 export async function getSubscriptionStatus(db: DbClient, userId: number) {
   const rzp = getRazorpayConfig();
-  const [activeSubscription, { rows: payments }, { rows: latest }] = await Promise.all([
-    getActiveSubscription(db, userId),
-    db.query(
-      `SELECT p.*, s.plan_name, s.starts_at, s.expires_at, s.status AS subscription_status
+  const [activeSubscription, { rows: payments }, { rows: latest }] =
+    await Promise.all([
+      getActiveSubscription(db, userId),
+      db.query(
+        `SELECT p.*, s.plan_name, s.starts_at, s.expires_at, s.status AS subscription_status
        FROM payments p JOIN subscriptions s ON s.id = p.subscription_id
        WHERE p.user_id = $1 ORDER BY p.created_at DESC`,
-      [userId]
-    ),
-    db.query<SubscriptionRow>("SELECT * FROM subscriptions WHERE user_id = $1 ORDER BY id DESC LIMIT 1", [userId]),
-  ]);
+        [userId],
+      ),
+      db.query<SubscriptionRow>(
+        "SELECT * FROM subscriptions WHERE user_id = $1 ORDER BY id DESC LIMIT 1",
+        [userId],
+      ),
+    ]);
   return {
     priceRs: SUBSCRIPTION_PRICE_RS,
     razorpayKeyId: rzp.keyId,
@@ -123,7 +172,7 @@ export async function createSubscriptionOrder(db: DbClient, userId: number) {
       rzp.keyId,
       rzp.keySecret,
       SUBSCRIPTION_PRICE_RS * 100,
-      `sub_${userId}_${Date.now()}`
+      `sub_${userId}_${Date.now()}`,
     );
     orderId = order.id;
   }
@@ -132,12 +181,24 @@ export async function createSubscriptionOrder(db: DbClient, userId: number) {
     const { rows } = await tx.query<SubscriptionRow>(
       `INSERT INTO subscriptions (user_id, plan_name, amount_rs, status, is_simulated)
        VALUES ($1, $2, $3, 'pending', $4) RETURNING *`,
-      [userId, `Creator Pass ₹${SUBSCRIPTION_PRICE_RS}`, SUBSCRIPTION_PRICE_RS, rzp.isDemo]
+      [
+        userId,
+        `Creator Pass ₹${SUBSCRIPTION_PRICE_RS}`,
+        SUBSCRIPTION_PRICE_RS,
+        rzp.isDemo,
+      ],
     );
     await tx.query(
       `INSERT INTO payments (user_id, subscription_id, gateway, order_id, amount_rs, status, is_simulated)
        VALUES ($1, $2, $3, $4, $5, 'created', $6)`,
-      [userId, rows[0].id, rzp.isDemo ? "demo" : "razorpay", orderId, SUBSCRIPTION_PRICE_RS, rzp.isDemo]
+      [
+        userId,
+        rows[0].id,
+        rzp.isDemo ? "demo" : "razorpay",
+        orderId,
+        SUBSCRIPTION_PRICE_RS,
+        rzp.isDemo,
+      ],
     );
     return rows[0];
   });
@@ -157,12 +218,17 @@ export async function createSubscriptionOrder(db: DbClient, userId: number) {
 export async function verifySubscriptionPayment(
   db: DbClient,
   userId: number,
-  input: { orderId: string; paymentId?: string; signature?: string; rawPayload: string }
+  input: {
+    orderId: string;
+    paymentId?: string;
+    signature?: string;
+    rawPayload: string;
+  },
 ) {
-  const { rows } = await db.query<PaymentRow>("SELECT * FROM payments WHERE order_id = $1 AND user_id = $2", [
-    input.orderId,
-    userId,
-  ]);
+  const { rows } = await db.query<PaymentRow>(
+    "SELECT * FROM payments WHERE order_id = $1 AND user_id = $2",
+    [input.orderId, userId],
+  );
   const payment = assertFound(rows[0], "Payment order");
 
   if (!payment.is_simulated) {
@@ -172,40 +238,64 @@ export async function verifySubscriptionPayment(
       .createHmac("sha256", keySecret)
       .update(`${input.orderId}|${input.paymentId || ""}`)
       .digest("hex");
-    if (!input.paymentId || !input.signature || !timingSafeEqualStr(input.signature, expected)) {
-      await db.query("UPDATE payments SET status = 'failed' WHERE id = $1", [payment.id]);
+    if (
+      !input.paymentId ||
+      !input.signature ||
+      !timingSafeEqualStr(input.signature, expected)
+    ) {
+      await db.query("UPDATE payments SET status = 'failed' WHERE id = $1", [
+        payment.id,
+      ]);
       throw new HttpError(400, "Invalid Razorpay payment signature");
     }
   }
 
-  const paymentId = input.paymentId || `pay_demo_${crypto.randomBytes(5).toString("hex")}`;
+  const paymentId =
+    input.paymentId || `pay_demo_${crypto.randomBytes(5).toString("hex")}`;
   const result = await db.transaction((tx) =>
     activateOrder(tx, {
       orderId: payment.order_id,
       paymentId,
-      signature: input.signature || (payment.is_simulated ? "demo_simulated_sig" : ""),
+      signature:
+        input.signature || (payment.is_simulated ? "demo_simulated_sig" : ""),
       webhookVerified: false,
       rawPayload: input.rawPayload,
-    })
+    }),
   );
-  return { verified: true, isSimulated: payment.is_simulated, subscription: result?.subscription ?? null };
+  return {
+    verified: true,
+    isSimulated: payment.is_simulated,
+    subscription: result?.subscription ?? null,
+  };
 }
 
 export async function handleRazorpayWebhook(
   db: DbClient,
-  input: { event?: string; orderId?: string; paymentId: string; signature: string; rawBody: string }
+  input: {
+    event?: string;
+    orderId?: string;
+    paymentId: string;
+    signature: string;
+    rawBody: string;
+  },
 ) {
   const { webhookSecret, isDemo } = getRazorpayConfig();
-  if (!isDemo && !webhookSecret) throw new HttpError(500, "Razorpay webhook secret not configured");
+  if (!isDemo && !webhookSecret)
+    throw new HttpError(500, "Razorpay webhook secret not configured");
   if (webhookSecret) {
-    const expected = crypto.createHmac("sha256", webhookSecret).update(input.rawBody).digest("hex");
+    const expected = crypto
+      .createHmac("sha256", webhookSecret)
+      .update(input.rawBody)
+      .digest("hex");
     if (!input.signature || !timingSafeEqualStr(input.signature, expected)) {
       throw new HttpError(400, "Invalid webhook signature");
     }
   }
 
-  if (input.event !== "payment.captured" && input.event !== "order.paid") return { ignored: true };
-  if (!input.orderId) throw new HttpError(400, "Missing order_id in webhook payload");
+  if (input.event !== "payment.captured" && input.event !== "order.paid")
+    return { ignored: true };
+  if (!input.orderId)
+    throw new HttpError(400, "Missing order_id in webhook payload");
 
   const activated = assertFound(
     await db.transaction((tx) =>
@@ -215,9 +305,13 @@ export async function handleRazorpayWebhook(
         signature: input.signature || "webhook",
         webhookVerified: true,
         rawPayload: input.rawBody,
-      })
+      }),
     ),
-    "Order"
+    "Order",
   );
-  return { ok: true, webhookVerified: true, subscriptionId: activated.subscription?.id };
+  return {
+    ok: true,
+    webhookVerified: true,
+    subscriptionId: activated.subscription?.id,
+  };
 }

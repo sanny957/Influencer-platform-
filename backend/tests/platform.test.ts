@@ -4,6 +4,7 @@ import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
 import { createApp } from "../src/app.ts";
+import { parseEnv } from "../src/config/index.ts";
 import { createDb, runMigrations } from "../src/lib/db.ts";
 import { ensureSeedData } from "../src/seed.ts";
 import type { DbClient } from "../src/types/index.ts";
@@ -324,4 +325,49 @@ test("validates route parameters, missing resources, and date filters cleanly", 
     token: adminToken,
   });
   assert.equal(invalidReportDate.status, 400);
+
+  const badEmailReg = await req("/api/auth/register", {
+    method: "POST",
+    body: {
+      fullName: "Bad Email",
+      email: "not-an-email",
+      phone: "9999900099",
+      password: "Password123",
+      niche: "Tech",
+      city: "Delhi",
+    },
+  });
+  assert.equal(badEmailReg.status, 400);
+
+  const badGamification = await req("/api/admin/gamification", {
+    method: "PUT",
+    token: adminToken,
+    body: { medals: [{ code: "PLATINUM", min_points: 500 }] },
+  });
+  assert.equal(badGamification.status, 400);
+});
+
+test("parseEnv fails fast on invalid production, Razorpay, or numeric configuration", () => {
+  const valid = parseEnv({
+    PORT: "4000",
+    NODE_ENV: "development",
+    RAZORPAY_KEY_ID: "  ",
+  });
+  assert.equal(valid.PORT, 4000);
+  assert.equal(valid.RAZORPAY_KEY_ID, null);
+
+  assert.throws(
+    () => parseEnv({ NODE_ENV: "production", JWT_SECRET: "short" }),
+    /JWT_SECRET/,
+  );
+  assert.throws(
+    () =>
+      parseEnv({ NODE_ENV: "development", RAZORPAY_KEY_ID: "rzp_test_123" }),
+    /RAZORPAY_KEY_SECRET/,
+  );
+  assert.throws(() => parseEnv({ PORT: "99999" }), /PORT/);
+  assert.throws(
+    () => parseEnv({ DATABASE_URL: "mysql://localhost/db" }),
+    /DATABASE_URL/,
+  );
 });

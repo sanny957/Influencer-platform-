@@ -9,9 +9,15 @@ import {
   requestCompletion,
   respondToOpportunity,
 } from "./influencer.service.ts";
-import { validateRequestCompletion, validateRespondOpportunity } from "./influencer.validation.ts";
+import {
+  validateRequestCompletion,
+  validateRespondOpportunity,
+} from "./influencer.validation.ts";
 
-export function createInfluencerRoutes(db: DbClient, requireAuth: RequestHandler): Router {
+export function createInfluencerRoutes(
+  db: DbClient,
+  requireAuth: RequestHandler,
+): Router {
   const router = Router();
   router.use(requireAuth, requireRole("influencer"));
 
@@ -20,12 +26,22 @@ export function createInfluencerRoutes(db: DbClient, requireAuth: RequestHandler
   });
 
   router.post("/opportunities/:id/respond", async (req, res) => {
-    const { opportunityId, decision } = validateRespondOpportunity(req.params.id, req.body);
-    res.status(201).json(await respondToOpportunity(db, req.user!.id, opportunityId, decision));
+    const { opportunityId, decision } = validateRespondOpportunity(
+      req.params.id,
+      req.body,
+    );
+    res
+      .status(201)
+      .json(
+        await respondToOpportunity(db, req.user!.id, opportunityId, decision),
+      );
   });
 
   router.post("/applications/:id/request-completion", async (req, res) => {
-    const { applicationId, note } = validateRequestCompletion(req.params.id, req.body);
+    const { applicationId, note } = validateRequestCompletion(
+      req.params.id,
+      req.body,
+    );
     res.json(await requestCompletion(db, req.user!.id, applicationId, note));
   });
 
@@ -38,13 +54,19 @@ export function createInfluencerRoutes(db: DbClient, requireAuth: RequestHandler
   });
 
   router.post("/notifications/read-all", async (req, res) => {
-    await db.query("UPDATE notifications SET is_read = TRUE WHERE user_id = $1", [req.user!.id]);
+    await db.query(
+      "UPDATE notifications SET is_read = TRUE WHERE user_id = $1",
+      [req.user!.id],
+    );
     res.json({ ok: true });
   });
 
   router.post("/notifications/:id/read", async (req, res) => {
     const id = parsePositiveInt(req.params.id, "notification ID");
-    await db.query("UPDATE notifications SET is_read = TRUE WHERE id = $1 AND user_id = $2", [id, req.user!.id]);
+    await db.query(
+      "UPDATE notifications SET is_read = TRUE WHERE id = $1 AND user_id = $2",
+      [id, req.user!.id],
+    );
     res.json({ ok: true });
   });
 

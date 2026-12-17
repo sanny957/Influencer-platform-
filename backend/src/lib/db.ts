@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { PGlite } from "@electric-sql/pglite";
+import { env } from "../config/index.ts";
 import type { DbClient, QueryExecutor, QueryResult } from "../types/index.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -33,7 +34,7 @@ export interface CreateDbOptions {
 export async function createDb(
   options: CreateDbOptions = {},
 ): Promise<DbClient> {
-  const databaseUrl = options.databaseUrl ?? process.env.DATABASE_URL;
+  const databaseUrl = options.databaseUrl ?? env.DATABASE_URL;
   if (databaseUrl) {
     const pool = new pg.Pool({ connectionString: databaseUrl });
     const execPool = toExecutor(pool);
@@ -59,7 +60,7 @@ export async function createDb(
     };
   }
 
-  const dataDir = options.dataDir ?? process.env.PGDATA_DIR ?? DEFAULT_DATA_DIR;
+  const dataDir = options.dataDir ?? env.PGDATA_DIR ?? DEFAULT_DATA_DIR;
   if (dataDir !== "memory://") {
     fs.mkdirSync(path.dirname(dataDir), { recursive: true });
   }
