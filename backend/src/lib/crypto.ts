@@ -5,6 +5,7 @@ import type { UserRole } from "../types/index.ts";
 export interface TokenClaims {
   sub: number;
   role: UserRole;
+  ver: number;
   exp: number;
 }
 
@@ -12,6 +13,10 @@ export function timingSafeEqualStr(a: string, b: string): boolean {
   const aBuf = Buffer.from(a);
   const bBuf = Buffer.from(b);
   return aBuf.length === bBuf.length && crypto.timingSafeEqual(aBuf, bBuf);
+}
+
+export function hashResetToken(token: string): string {
+  return crypto.createHash("sha256").update(token).digest("hex");
 }
 
 export function hashPassword(password: string): string {
@@ -34,7 +39,7 @@ const b64url = (input: string): string =>
   Buffer.from(input).toString("base64url");
 
 export function signToken(
-  payload: { sub: number; role: UserRole },
+  payload: { sub: number; role: UserRole; ver: number },
   ttlSeconds: number = TOKEN_TTL_SECONDS,
 ): string {
   const header = b64url(JSON.stringify({ alg: "HS256", typ: "JWT" }));
@@ -66,6 +71,7 @@ export function verifyToken(token: string): TokenClaims | null {
     ) as TokenClaims;
     if (!decoded.exp || decoded.exp < Math.floor(Date.now() / 1000))
       return null;
+    if (typeof decoded.ver !== "number") return null;
     return decoded;
   } catch {
     return null;

@@ -12,16 +12,23 @@ export function makeAuthMiddleware(db: DbClient): RequestHandler {
     const claims = verifyToken(token);
     if (!claims?.sub) throw unauthorized("Authentication required");
 
-    const { rows } = await db.query<AuthUser>(
-      "SELECT id, email, role, status FROM users WHERE id = $1",
+    const { rows } = await db.query<AuthUser & { token_version: number }>(
+      "SELECT id, email, role, status, token_version FROM users WHERE id = $1",
       [claims.sub],
     );
     const user = rows[0];
     if (!user) throw unauthorized("Invalid session");
+    if (claims.ver !== user.token_version)
+      throw unauthorized("Session expired. Please log in again.");
     if (user.status !== "active")
       throw forbidden("Account is suspended. Contact admin.");
 
-    req.user = user;
+    req.user = {
+      id: user.id,
+      email: user.email,
+      role: user.role,
+      status: user.status,
+    };
     next();
   };
 }

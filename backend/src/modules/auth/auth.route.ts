@@ -1,10 +1,12 @@
 import { Router, type RequestHandler } from "express";
-import { logAudit } from "../../common/domain.ts";
+import { sendCreated, sendOk, sendSuccess } from "../../common/response.ts";
+import { authRateLimiter } from "../../middlewares/security.ts";
 import type { DbClient } from "../../types/index.ts";
 import {
   getSessionProfile,
   issuePasswordReset,
   loginUser,
+  logoutUser,
   registerInfluencer,
   resetPassword,
 } from "./auth.service.ts";
@@ -15,39 +17,34 @@ import {
   validateResetPassword,
 } from "./auth.validation.ts";
 
-export function createAuthRoutes(
-  db: DbClient,
-  requireAuth: RequestHandler,
-): Router {
+export function createAuthRoutes(db: DbClient, requireAuth: RequestHandler): Router {
   const router = Router();
 
-  router.post("/register", async (req, res) => {
-    res
-      .status(201)
-      .json(await registerInfluencer(db, validateRegister(req.body)));
+  router.post("/register", authRateLimiter, async (req, res) => {
+    sendCreated(res, await registerInfluencer(db, validateRegister(req.body)));
   });
 
-  router.post("/login", async (req, res) => {
+  router.post("/login", authRateLimiter, async (req, res) => {
     const { email, password, role } = validateLogin(req.body);
-    res.json(await loginUser(db, email, password, role));
+    sendSuccess(res, await loginUser(db, email, password, role));
   });
 
-  router.post("/forgot-password", async (req, res) => {
-    res.json(await issuePasswordReset(db, validateForgotPassword(req.body)));
+  router.post("/forgot-password", authRateLimiter, async (req, res) => {
+    sendSuccess(res, await issuePasswordReset(db, validateForgotPassword(req.body)));
   });
 
-  router.post("/reset-password", async (req, res) => {
+  router.post("/reset-password", authRateLimiter, async (req, res) => {
     const { token, newPassword } = validateResetPassword(req.body);
-    res.json(await resetPassword(db, token, newPassword));
+    sendSuccess(res, await resetPassword(db, token, newPassword));
   });
 
   router.get("/me", requireAuth, async (req, res) => {
-    res.json(await getSessionProfile(db, req.user!));
+    sendSuccess(res, await getSessionProfile(db, req.user!));
   });
 
   router.post("/logout", requireAuth, async (req, res) => {
-    await logAudit(db, req.user!.id, "user_logout", "user", req.user!.id, "");
-    res.json({ ok: true });
+    await logoutUser(db, req.user!.id);
+    sendOk(res);
   });
 
   return router;

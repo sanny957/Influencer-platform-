@@ -1,5 +1,6 @@
 import cors, { type CorsOptions } from "cors";
 import type { RequestHandler } from "express";
+import { rateLimit } from "express-rate-limit";
 import helmet from "helmet";
 import { forbidden } from "../common/errors.ts";
 import { env } from "../config/index.ts";
@@ -74,5 +75,18 @@ export function createOriginValidationMiddleware(
   };
 }
 
+export function createAuthRateLimiter(limit = 20): RequestHandler {
+  return rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: {
+      error: "Too many authentication attempts. Please try again later.",
+    },
+  });
+}
+
 export const corsMiddleware = cors(buildCorsOptions());
 export const originValidationMiddleware = createOriginValidationMiddleware();
+export const authRateLimiter = createAuthRateLimiter();

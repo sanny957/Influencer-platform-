@@ -525,3 +525,56 @@ test("createGracefulShutdown drains idle connections, closes DB, is idempotent, 
   assert.equal(forcedAll, true);
   assert.deepEqual(timedOutCodes, [1]);
 });
+
+test("logout and password reset revoke prior JWTs and hash reset tokens in DB", async () => {
+  const reg = await req("/api/auth/register", {
+    method: "POST",
+    body: {
+      fullName: "Revoke Test",
+      email: "revoke.test@creator.in",
+      phone: "9999900077",
+      password: "Password123",
+      niche: "Tech",
+      city: "Pune",
+    },
+  });
+  assert.equal(reg.status, 201);
+  const oldToken = reg.data.token as string;
+
+  // Logout bumps token_version so oldToken is rejected
+  const out = await req("/api/auth/logout", { method: "POST", token: oldToken });
+  assert.equal(out.status, 200);
+
+  const staleMe = await req("/api/auth/me", { token: oldToken });
+  assert.equal(staleMe.status, 401);
+
+  // Forgot password stores hashed token (not plaintext), reset-password consumes it & revokes login token
+  const login = await req("/api/auth/login", {
+    method: "POST",
+    body: { email: "revoke.test@creator.in", password: "Password123" },
+  });
+  assert.equal(login.status, 200);
+  const activeToken = login.data.token as string;
+
+  const forgot = await req("/api/auth/forgot-password", {
+    method: "POST",
+    body: { email: "revoke.test@creator.in" },
+  });
+  assert.equal(forgot.status, 200);
+  const resetToken = forgot.data.resetToken as string;
+  assert.ok(resetToken);
+
+  const { rows: dbUser } = await db.query<{ reset_token: string }>(
+    "SELECT reset_token FROM users WHERE email = 'revoke.test@creator.in'"
+  );
+  assert.notEqual(dbUser[0].reset_token, resetToken);
+
+  const resetRes = await req("/api/auth/reset-password", {
+    method: "POST",
+    body: { token: resetToken, newPassword: "NewPassword123" },
+  });
+  assert.equal(resetRes.status, 200);
+
+  const revokedAfterReset = await req("/api/auth/me", { token: activeToken });
+  assert.equal(revokedAfterReset.status, 401);
+});

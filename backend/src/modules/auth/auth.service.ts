@@ -10,7 +10,13 @@ import {
   forbidden,
   unauthorized,
 } from "../../common/errors.ts";
-import { hashPassword, signToken, verifyPassword } from "../../lib/crypto.ts";
+import { env } from "../../config/index.ts";
+import {
+  hashPassword,
+  hashResetToken,
+  signToken,
+  verifyPassword,
+} from "../../lib/crypto.ts";
 import type { AuthUser, DbClient, UserRole } from "../../types/index.ts";
 import type { RegisterInput } from "./auth.validation.ts";
 
@@ -24,7 +30,7 @@ function makeReferralCode(name: string): string {
 }
 
 export async function registerInfluencer(db: DbClient, input: RegisterInput) {
-  const { user, ownCode } = await db.transaction(async (tx) => {
+  const { user, tokenVersion, ownCode } = await db.transaction(async (tx) => {
     const { rows: existing } = await tx.query<{ id: number }>(
       "SELECT id FROM users WHERE email = $1",
       [input.email],
@@ -40,11 +46,13 @@ export async function registerInfluencer(db: DbClient, input: RegisterInput) {
       referrerId = refRows[0]?.user_id ?? null;
     }
 
-    const { rows: userRows } = await tx.query<AuthUser>(
-      "INSERT INTO users (email, password_hash, role) VALUES ($1, $2, 'influencer') RETURNING id, email, role, status",
+    const { rows: userRows } = await tx.query<
+      AuthUser & { token_version: number }
+    >(
+      "INSERT INTO users (email, password_hash, role) VALUES ($1, $2, 'influencer') RETURNING id, email, role, status, token_version",
       [input.email, hashPassword(input.password)],
     );
-    const created = userRows[0];
+    const { token_version: ver, ...created } = userRows[0];
     if (referrerId === created.id) referrerId = null;
 
     const code = makeReferralCode(input.fullName);
@@ -92,11 +100,11 @@ export async function registerInfluencer(db: DbClient, input: RegisterInput) {
       created.id,
       input.email,
     );
-    return { user: created, ownCode: code };
+    return { user: created, tokenVersion: ver, ownCode: code };
   });
 
   return {
-    token: signToken({ sub: user.id, role: user.role }),
+    token: signToken({ sub: user.id, role: user.role, ver: tokenVersion }),
     user: { ...user, fullName: input.fullName, referralCode: ownCode },
   };
 }
@@ -107,24 +115,28 @@ export async function loginUser(
   password: string,
   role?: UserRole,
 ) {
-  const { rows } = await db.query<AuthUser & { password_hash: string }>(
-    "SELECT id, email, password_hash, role, status FROM users WHERE email = $1",
+  const { rows } = await db.query<
+    AuthUser & { password_hash: string; token_version: number }
+  >(
+    "SELECT id, email, password_hash, role, status, token_version FROM users WHERE email = $1",
     [email],
   );
   const user = rows[0];
   if (!user || !verifyPassword(password, user.password_hash)) {
     throw unauthorized("Invalid email or password");
   }
-  if (role && user.role !== role) {
+  if (role && user.role !== role)
     throw forbidden(`Please use the ${user.role} login portal`);
-  }
-  if (user.status !== "active") {
+  if (user.status !== "active")
     throw forbidden("Your account is suspended. Contact admin.");
-  }
 
   await logAudit(db, user.id, "user_login", "user", user.id, user.role);
   return {
-    token: signToken({ sub: user.id, role: user.role }),
+    token: signToken({
+      sub: user.id,
+      role: user.role,
+      ver: user.token_version,
+    }),
     user: {
       id: user.id,
       email: user.email,
@@ -147,10 +159,13 @@ export async function issuePasswordReset(db: DbClient, email: string) {
   const token = crypto.randomBytes(16).toString("hex");
   await db.query(
     "UPDATE users SET reset_token = $1, reset_token_expires_at = NOW() + INTERVAL '15 minutes' WHERE id = $2",
-    [token, rows[0].id],
+    [hashResetToken(token), rows[0].id],
   );
-  // Local/demo shortcut: no SMTP configured, so return resetToken directly.
-  return { message: "Password reset token generated.", resetToken: token };
+  // In non-production local/demo mode, return the token directly since no SMTP server is configured.
+  if (env.NODE_ENV !== "production") {
+    return { message: "Password reset token generated.", resetToken: token };
+  }
+  return { message: "If that email exists, a reset link has been sent." };
 }
 
 export async function resetPassword(
@@ -159,11 +174,25 @@ export async function resetPassword(
   newPassword: string,
 ) {
   const { rows } = await db.query<{ id: number }>(
-    "UPDATE users SET password_hash = $1, reset_token = NULL, reset_token_expires_at = NULL WHERE reset_token = $2 AND reset_token_expires_at > NOW() RETURNING id",
-    [hashPassword(newPassword), token],
+    `UPDATE users
+     SET password_hash = $1, reset_token = NULL, reset_token_expires_at = NULL, token_version = token_version + 1
+     WHERE reset_token = $2 AND reset_token_expires_at > NOW()
+     RETURNING id`,
+    [hashPassword(newPassword), hashResetToken(token)],
   );
   if (!rows[0]) throw badRequest("Invalid or expired reset token");
   return { message: "Password updated successfully" };
+}
+
+export async function logoutUser(db: DbClient, userId: number) {
+  await db.transaction(async (tx) => {
+    await tx.query(
+      "UPDATE users SET token_version = token_version + 1 WHERE id = $1",
+      [userId],
+    );
+    await logAudit(tx, userId, "user_logout", "user", userId, "");
+  });
+  return { ok: true };
 }
 
 export async function getSessionProfile(db: DbClient, user: AuthUser) {
