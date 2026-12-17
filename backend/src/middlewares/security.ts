@@ -1,7 +1,7 @@
 import cors, { type CorsOptions } from "cors";
 import type { RequestHandler } from "express";
 import helmet from "helmet";
-import { HttpError } from "../common/http.ts";
+import { forbidden } from "../common/errors.ts";
 import { env } from "../config/index.ts";
 
 export const helmetMiddleware = helmet({
@@ -70,7 +70,7 @@ export function createOriginValidationMiddleware(
       next();
       return;
     }
-    throw new HttpError(403, "Origin not allowed");
+    throw forbidden("Origin not allowed");
   };
 }
 

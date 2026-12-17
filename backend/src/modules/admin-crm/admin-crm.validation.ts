@@ -1,9 +1,5 @@
 import { z } from "zod";
-import {
-  optionalTrimmedString,
-  parseSchema,
-  trimmedString,
-} from "../../common/http.ts";
+import { optionalTrimmedString, trimmedString } from "../../common/http.ts";
 import { OPPORTUNITY_STATUSES, PIPELINE_STAGES } from "../../config/index.ts";
 
 const influencerFiltersSchema = z.object({
@@ -106,20 +102,19 @@ export type BrandPayload = z.infer<typeof brandSchema>;
 export type OpportunityPayload = z.infer<typeof opportunitySchema>;
 
 export const validateInfluencerFilters = (q: unknown) =>
-  parseSchema(influencerFiltersSchema, q ?? {});
+  influencerFiltersSchema.parse(q ?? {});
 export const validateInfluencerStatus = (b: unknown) =>
-  parseSchema(influencerStatusSchema, b ?? {}).status;
-export const validateNote = (b: unknown) =>
-  parseSchema(noteSchema, b ?? {}).note;
+  influencerStatusSchema.parse(b ?? {}).status;
+export const validateNote = (b: unknown) => noteSchema.parse(b ?? {}).note;
 export const validateContactMessage = (b: unknown) =>
-  parseSchema(contactSchema, b ?? {}).message;
+  contactSchema.parse(b ?? {}).message;
 export const validateBrandPayload = (b: unknown): BrandPayload =>
-  parseSchema(brandSchema, b ?? {});
+  brandSchema.parse(b ?? {});
 export const validateOpportunityPayload = (b: unknown): OpportunityPayload =>
-  parseSchema(opportunitySchema, b ?? {});
+  opportunitySchema.parse(b ?? {});
 export const validateOpportunityStatus = (b: unknown) =>
-  parseSchema(opportunityStatusSchema, b ?? {}).status;
+  opportunityStatusSchema.parse(b ?? {}).status;
 export const validatePipelineFilters = (q: unknown) =>
-  parseSchema(pipelineFiltersSchema, q ?? {});
+  pipelineFiltersSchema.parse(q ?? {});
 export const validateUpdateApplication = (b: unknown) =>
-  parseSchema(updateApplicationSchema, b ?? {});
+  updateApplicationSchema.parse(b ?? {});

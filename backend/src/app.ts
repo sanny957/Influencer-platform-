@@ -2,13 +2,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express, { type Express } from "express";
+import { sendSuccess } from "./common/response.ts";
 import {
   REFERRAL_REWARD_RS,
   SUBSCRIPTION_PRICE_RS,
   env,
 } from "./config/index.ts";
 import { makeAuthMiddleware } from "./middlewares/auth.ts";
-import { errorMiddleware } from "./middlewares/error.ts";
+import { globalErrorHandler } from "./middlewares/error.ts";
+import { notFoundHandler } from "./middlewares/not-found.ts";
 import {
   corsMiddleware,
   helmetMiddleware,
@@ -55,7 +57,7 @@ export function createApp(db: DbClient): Express {
         "SELECT COUNT(*)::int AS cnt FROM brands WHERE status = 'active'",
       ),
     ]);
-    res.json({
+    sendSuccess(res, {
       publishedOpportunities: opp[0].cnt,
       registeredInfluencers: inf[0].cnt,
       activeBrands: br[0].cnt,
@@ -65,7 +67,7 @@ export function createApp(db: DbClient): Express {
   });
 
   app.get("/api/health", (_req, res) =>
-    res.json({ ok: true, dbMode: db.mode }),
+    sendSuccess(res, { ok: true, dbMode: db.mode }),
   );
 
   const requireAuth = makeAuthMiddleware(db);
@@ -86,7 +88,8 @@ export function createApp(db: DbClient): Express {
     });
   }
 
-  app.use(errorMiddleware);
+  app.use(notFoundHandler);
+  app.use(globalErrorHandler);
 
   return app;
 }

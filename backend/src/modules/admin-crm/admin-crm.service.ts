@@ -4,7 +4,7 @@ import {
   logAudit,
   notifyRole,
 } from "../../common/domain.ts";
-import { assertFound } from "../../common/http.ts";
+import { assertFound } from "../../common/errors.ts";
 import { PIPELINE_STAGES, type OpportunityStatus } from "../../config/index.ts";
 import type { DbClient, QueryExecutor } from "../../types/index.ts";
 import type {

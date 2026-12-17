@@ -1,5 +1,6 @@
 import { Router, type RequestHandler } from "express";
-import { assertFound, parsePositiveInt } from "../../common/http.ts";
+import { assertFound } from "../../common/errors.ts";
+import { parsePositiveInt } from "../../common/http.ts";
 import { requireRole } from "../../middlewares/auth.ts";
 import type { DbClient } from "../../types/index.ts";
 import {

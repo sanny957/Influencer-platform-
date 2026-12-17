@@ -454,3 +454,18 @@ test("originValidation rejects unlisted origins on mutating requests in producti
       err instanceof Error && (err as { status?: number }).status === 403,
   );
 });
+
+test("notFoundHandler and globalErrorHandler return consistent JSON errors", async () => {
+  const notFoundRes = await req("/api/nonexistent-endpoint");
+  assert.equal(notFoundRes.status, 404);
+  assert.match(notFoundRes.data.error, /Route not found: GET \/api\/nonexistent-endpoint/);
+
+  const badJson = await fetch(`${baseUrl}/api/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{invalid json",
+  });
+  assert.equal(badJson.status, 400);
+  const badJsonData = (await badJson.json()) as { error: string };
+  assert.equal(badJsonData.error, "Invalid JSON request body");
+});

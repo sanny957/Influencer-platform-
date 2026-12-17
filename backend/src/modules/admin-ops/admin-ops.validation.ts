@@ -2,7 +2,6 @@ import { z } from "zod";
 import {
   isoDateSchema,
   optionalTrimmedString,
-  parseSchema,
   trimmedString,
 } from "../../common/http.ts";
 import { MEDAL_CODES } from "../../config/index.ts";
@@ -42,12 +41,12 @@ const dateRangeSchema = z.object({
 });
 
 export const validateGamificationUpdate = (b: unknown) =>
-  parseSchema(gamificationUpdateSchema, b ?? {});
+  gamificationUpdateSchema.parse(b ?? {});
 export const validateReferralAction = (b: unknown) =>
-  parseSchema(referralActionSchema, b ?? {});
+  referralActionSchema.parse(b ?? {});
 export const validateDateRange = (q: unknown) => {
   const raw = (q ?? {}) as Record<string, unknown>;
-  return parseSchema(dateRangeSchema, {
+  return dateRangeSchema.parse({
     from:
       typeof raw.from === "string" && raw.from.trim() ? raw.from : undefined,
     to: typeof raw.to === "string" && raw.to.trim() ? raw.to : undefined,

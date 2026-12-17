@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { parseSchema, trimmedString } from "../../common/http.ts";
+import { trimmedString } from "../../common/http.ts";
 
 const verifyPaymentSchema = z.object({
   orderId: trimmedString("orderId"),
@@ -28,7 +28,7 @@ const webhookBodySchema = z
   .loose();
 
 export function validateVerifyPayment(raw: unknown) {
-  const parsed = parseSchema(verifyPaymentSchema, raw ?? {});
+  const parsed = verifyPaymentSchema.parse(raw ?? {});
   return { ...parsed, rawPayload: JSON.stringify(raw ?? {}) };
 }
 
@@ -37,7 +37,7 @@ export function validateWebhook(
   sigHeader: unknown,
   rawBody?: string,
 ) {
-  const parsed = parseSchema(webhookBodySchema, body ?? {});
+  const parsed = webhookBodySchema.parse(body ?? {});
   const entity = parsed.payload?.payment?.entity;
   return {
     event: parsed.event,

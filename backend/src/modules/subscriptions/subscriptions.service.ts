@@ -5,7 +5,7 @@ import {
   notifyAdmins,
   qualifyReferralOnSubscription,
 } from "../../common/domain.ts";
-import { HttpError, assertFound } from "../../common/http.ts";
+import { HttpError, assertFound, badRequest } from "../../common/errors.ts";
 import {
   SUBSCRIPTION_DAYS,
   SUBSCRIPTION_PRICE_RS,
@@ -246,7 +246,7 @@ export async function verifySubscriptionPayment(
       await db.query("UPDATE payments SET status = 'failed' WHERE id = $1", [
         payment.id,
       ]);
-      throw new HttpError(400, "Invalid Razorpay payment signature");
+      throw badRequest("Invalid Razorpay payment signature");
     }
   }
 
@@ -288,14 +288,13 @@ export async function handleRazorpayWebhook(
       .update(input.rawBody)
       .digest("hex");
     if (!input.signature || !timingSafeEqualStr(input.signature, expected)) {
-      throw new HttpError(400, "Invalid webhook signature");
+      throw badRequest("Invalid webhook signature");
     }
   }
 
   if (input.event !== "payment.captured" && input.event !== "order.paid")
     return { ignored: true };
-  if (!input.orderId)
-    throw new HttpError(400, "Missing order_id in webhook payload");
+  if (!input.orderId) throw badRequest("Missing order_id in webhook payload");
 
   const activated = assertFound(
     await db.transaction((tx) =>

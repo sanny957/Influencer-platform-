@@ -4,7 +4,7 @@ import {
   logAudit,
   notifyAdmins,
 } from "../../common/domain.ts";
-import { HttpError, assertFound } from "../../common/http.ts";
+import { assertFound, conflict, paymentRequired } from "../../common/errors.ts";
 import { SUBSCRIPTION_PRICE_RS } from "../../config/index.ts";
 import type { DbClient } from "../../types/index.ts";
 import type { OpportunityDecision } from "./influencer.validation.ts";
@@ -80,8 +80,7 @@ export async function respondToOpportunity(
   decision: OpportunityDecision,
 ) {
   if (!(await getActiveSubscription(db, userId))) {
-    throw new HttpError(
-      402,
+    throw paymentRequired(
       `Active ₹${SUBSCRIPTION_PRICE_RS} subscription required before accepting or passing opportunities`,
     );
   }
@@ -102,10 +101,7 @@ export async function respondToOpportunity(
       [opportunityId, userId],
     );
     if (existing.length > 0)
-      throw new HttpError(
-        409,
-        `You already ${existing[0].decision} this opportunity`,
-      );
+      throw conflict(`You already ${existing[0].decision} this opportunity`);
 
     const stage = decision === "accepted" ? "Applications Received" : "Passed";
     const { rows: appRows } = await tx.query<{ id: number }>(

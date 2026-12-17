@@ -4,7 +4,12 @@ import {
   logAudit,
   notifyAdmins,
 } from "../../common/domain.ts";
-import { HttpError } from "../../common/http.ts";
+import {
+  badRequest,
+  conflict,
+  forbidden,
+  unauthorized,
+} from "../../common/errors.ts";
 import { hashPassword, signToken, verifyPassword } from "../../lib/crypto.ts";
 import type { AuthUser, DbClient, UserRole } from "../../types/index.ts";
 import type { RegisterInput } from "./auth.validation.ts";
@@ -24,8 +29,7 @@ export async function registerInfluencer(db: DbClient, input: RegisterInput) {
       "SELECT id FROM users WHERE email = $1",
       [input.email],
     );
-    if (existing.length > 0)
-      throw new HttpError(409, "Email already registered");
+    if (existing.length > 0) throw conflict("Email already registered");
 
     let referrerId: number | null = null;
     if (input.referralCode) {
@@ -109,12 +113,14 @@ export async function loginUser(
   );
   const user = rows[0];
   if (!user || !verifyPassword(password, user.password_hash)) {
-    throw new HttpError(401, "Invalid email or password");
+    throw unauthorized("Invalid email or password");
   }
-  if (role && user.role !== role)
-    throw new HttpError(403, `Please use the ${user.role} login portal`);
-  if (user.status !== "active")
-    throw new HttpError(403, "Your account is suspended. Contact admin.");
+  if (role && user.role !== role) {
+    throw forbidden(`Please use the ${user.role} login portal`);
+  }
+  if (user.status !== "active") {
+    throw forbidden("Your account is suspended. Contact admin.");
+  }
 
   await logAudit(db, user.id, "user_login", "user", user.id, user.role);
   return {
@@ -156,7 +162,7 @@ export async function resetPassword(
     "UPDATE users SET password_hash = $1, reset_token = NULL, reset_token_expires_at = NULL WHERE reset_token = $2 AND reset_token_expires_at > NOW() RETURNING id",
     [hashPassword(newPassword), token],
   );
-  if (!rows[0]) throw new HttpError(400, "Invalid or expired reset token");
+  if (!rows[0]) throw badRequest("Invalid or expired reset token");
   return { message: "Password updated successfully" };
 }
 

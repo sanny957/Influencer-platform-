@@ -1,9 +1,5 @@
 import { z } from "zod";
-import {
-  optionalTrimmedString,
-  parseSchema,
-  trimmedString,
-} from "../../common/http.ts";
+import { optionalTrimmedString, trimmedString } from "../../common/http.ts";
 
 const registerSchema = z.object({
   fullName: trimmedString("Full name"),
@@ -56,10 +52,9 @@ const resetPasswordSchema = z.object({
 export type RegisterInput = z.infer<typeof registerSchema>;
 
 export const validateRegister = (raw: unknown): RegisterInput =>
-  parseSchema(registerSchema, raw ?? {});
-export const validateLogin = (raw: unknown) =>
-  parseSchema(loginSchema, raw ?? {});
+  registerSchema.parse(raw ?? {});
+export const validateLogin = (raw: unknown) => loginSchema.parse(raw ?? {});
 export const validateForgotPassword = (raw: unknown): string =>
-  parseSchema(forgotPasswordSchema, raw ?? {}).email;
+  forgotPasswordSchema.parse(raw ?? {}).email;
 export const validateResetPassword = (raw: unknown) =>
-  parseSchema(resetPasswordSchema, raw ?? {});
+  resetPasswordSchema.parse(raw ?? {});

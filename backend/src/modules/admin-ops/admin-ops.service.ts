@@ -1,5 +1,5 @@
 import { createNotification, logAudit } from "../../common/domain.ts";
-import { assertFound } from "../../common/http.ts";
+import { assertFound } from "../../common/errors.ts";
 import { REFERRAL_REWARD_RS, type MedalCode } from "../../config/index.ts";
 import type { DbClient, QueryExecutor } from "../../types/index.ts";
 
