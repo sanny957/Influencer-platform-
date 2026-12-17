@@ -10,6 +10,7 @@ import {
 } from "./config/index.ts";
 import { makeAuthMiddleware } from "./middlewares/auth.ts";
 import { globalErrorHandler } from "./middlewares/error.ts";
+import { requestLogger } from "./middlewares/logger.ts";
 import { notFoundHandler } from "./middlewares/not-found.ts";
 import {
   corsMiddleware,
@@ -33,6 +34,7 @@ export function createApp(db: DbClient): Express {
   app.set("trust proxy", env.TRUST_PROXY);
   app.use(helmetMiddleware);
   app.use(corsMiddleware);
+  app.use(requestLogger);
   app.use("/api", originValidationMiddleware);
 
   app.use(

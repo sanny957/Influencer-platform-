@@ -120,6 +120,9 @@ const razorpayEnvSchema = z
 const envSchema = razorpayEnvSchema
   .extend({
     PORT: z.coerce.number().int().min(1).max(65535).default(4000),
+    LOG_LEVEL: z
+      .enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"])
+      .optional(),
     JWT_SECRET: z.string().trim().optional(),
     DATABASE_URL: optionalTrimmed.refine(
       (v) => !v || /^postgres(ql)?:\/\//i.test(v),
@@ -181,6 +184,7 @@ const envSchema = razorpayEnvSchema
   })
   .transform((val) => ({
     ...val,
+    LOG_LEVEL: val.LOG_LEVEL ?? (val.NODE_ENV === "test" ? "silent" : "info"),
     JWT_SECRET: val.JWT_SECRET || "dev-influencer-platform-secret-change-me",
     CORS_ORIGINS: parseCorsOrigins(val.CORS_ORIGIN, val.NODE_ENV),
     TRUST_PROXY: parseTrustProxy(val.TRUST_PROXY),

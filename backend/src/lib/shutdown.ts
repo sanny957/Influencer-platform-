@@ -1,5 +1,6 @@
 import type { Server } from "node:http";
 import type { DbClient } from "../types/index.ts";
+import { logger } from "./logger.ts";
 
 export interface ShutdownOptions {
   server: Pick<
@@ -22,12 +23,10 @@ export function createGracefulShutdown({
   return async function shutdown(signal: string, exitCode = 0): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
-    console.log(`Received ${signal}; shutting down gracefully...`);
+    logger.info({ signal }, "Shutting down gracefully");
 
     const forceTimer = setTimeout(() => {
-      console.error(
-        `Graceful shutdown timed out after ${timeoutMs}ms; forcing exit.`,
-      );
+      logger.error({ timeoutMs }, "Graceful shutdown timed out; forcing exit");
       server.closeAllConnections?.();
       onExit(1);
     }, timeoutMs);
@@ -43,7 +42,7 @@ export function createGracefulShutdown({
       onExit(exitCode);
     } catch (err) {
       clearTimeout(forceTimer);
-      console.error("Error during graceful shutdown:", err);
+      logger.error({ err }, "Error during graceful shutdown");
       onExit(1);
     }
   };

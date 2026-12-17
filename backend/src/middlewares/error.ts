@@ -2,6 +2,7 @@ import type { ErrorRequestHandler } from "express";
 import { ZodError } from "zod";
 import { HttpError } from "../common/errors.ts";
 import { sendError } from "../common/response.ts";
+import { logger } from "../lib/logger.ts";
 
 const PG_ERROR_MAP: Record<string, { status: number; message: string }> = {
   "23505": { status: 409, message: "Resource already exists" },
@@ -48,6 +49,9 @@ export const globalErrorHandler: ErrorRequestHandler = (
     return;
   }
 
-  console.error(err);
+  logger.error(
+    { err, method: _req.method, path: _req.originalUrl },
+    "Unhandled server error",
+  );
   sendError(res, 500, "Internal server error");
 };
