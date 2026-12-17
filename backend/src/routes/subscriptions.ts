@@ -1,15 +1,36 @@
 import crypto from "node:crypto";
-import { Router } from "express";
-import { requireRole } from "../auth.js";
-import { getActiveSubscription, logAudit, notifyAdmins, qualifyReferralOnSubscription } from "../services.js";
+import { Router, type RequestHandler } from "express";
+import { requireRole } from "../auth.ts";
+import {
+  getActiveSubscription,
+  logAudit,
+  notifyAdmins,
+  qualifyReferralOnSubscription,
+  type SubscriptionRow,
+} from "../services.ts";
+import type { DbClient, QueryExecutor } from "../types.ts";
 
 const SUB_PRICE_RS = 99;
 
-function razorpayConfigured() {
+interface PaymentRow {
+  id: number;
+  user_id: number;
+  subscription_id: number;
+  gateway: "razorpay" | "demo";
+  order_id: string;
+  payment_id: string | null;
+  signature: string;
+  amount_rs: number;
+  status: "created" | "verified" | "failed";
+  is_simulated: boolean;
+  webhook_verified: boolean;
+}
+
+function razorpayConfigured(): boolean {
   return Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET);
 }
 
-async function createRazorpayOrder(amountPaise, receipt) {
+async function createRazorpayOrder(amountPaise: number, receipt: string): Promise<{ id: string }> {
   const auth = Buffer.from(`${process.env.RAZORPAY_KEY_ID}:${process.env.RAZORPAY_KEY_SECRET}`).toString("base64");
   const resp = await fetch("https://api.razorpay.com/v1/orders", {
     method: "POST",
@@ -17,25 +38,26 @@ async function createRazorpayOrder(amountPaise, receipt) {
     body: JSON.stringify({ amount: amountPaise, currency: "INR", receipt }),
   });
   if (!resp.ok) throw new Error("Razorpay order creation failed");
-  return resp.json();
+  return (await resp.json()) as { id: string };
 }
 
-export function createSubscriptionsRouter(db, requireAuth) {
+export function createSubscriptionsRouter(db: DbClient, requireAuth: RequestHandler): Router {
   const router = Router();
 
   router.get("/me", requireAuth, requireRole("influencer"), async (req, res) => {
-    const active = await getActiveSubscription(db, req.user.id);
+    const userId = req.user!.id;
+    const active = await getActiveSubscription(db, userId);
     const { rows: history } = await db.query(
       `SELECT p.*, s.plan_name, s.starts_at, s.expires_at, s.status AS subscription_status
        FROM payments p
        JOIN subscriptions s ON s.id = p.subscription_id
        WHERE p.user_id = $1
        ORDER BY p.created_at DESC`,
-      [req.user.id]
+      [userId]
     );
-    const { rows: latestSub } = await db.query(
+    const { rows: latestSub } = await db.query<SubscriptionRow>(
       "SELECT * FROM subscriptions WHERE user_id = $1 ORDER BY id DESC LIMIT 1",
-      [req.user.id]
+      [userId]
     );
     res.json({
       priceRs: SUB_PRICE_RS,
@@ -48,8 +70,9 @@ export function createSubscriptionsRouter(db, requireAuth) {
   });
 
   router.post("/create-order", requireAuth, requireRole("influencer"), async (req, res) => {
+    const userId = req.user!.id;
     const isDemo = !razorpayConfigured();
-    const receipt = `sub_${req.user.id}_${Date.now()}`;
+    const receipt = `sub_${userId}_${Date.now()}`;
 
     let orderId = `order_demo_${crypto.randomBytes(6).toString("hex")}`;
     if (!isDemo) {
@@ -57,21 +80,23 @@ export function createSubscriptionsRouter(db, requireAuth) {
         const order = await createRazorpayOrder(SUB_PRICE_RS * 100, receipt);
         orderId = order.id;
       } catch (err) {
-        return res.status(502).json({ error: err.message });
+        const message = err instanceof Error ? err.message : "Razorpay order creation failed";
+        res.status(502).json({ error: message });
+        return;
       }
     }
 
     const result = await db.transaction(async (tx) => {
-      const { rows: subRows } = await tx.query(
+      const { rows: subRows } = await tx.query<SubscriptionRow>(
         `INSERT INTO subscriptions (user_id, plan_name, amount_rs, status, is_simulated)
          VALUES ($1, 'Creator Pass ₹99', $2, 'pending', $3) RETURNING *`,
-        [req.user.id, SUB_PRICE_RS, isDemo]
+        [userId, SUB_PRICE_RS, isDemo]
       );
       const sub = subRows[0];
       await tx.query(
         `INSERT INTO payments (user_id, subscription_id, gateway, order_id, amount_rs, status, is_simulated)
          VALUES ($1, $2, $3, $4, $5, 'created', $6)`,
-        [req.user.id, sub.id, isDemo ? "demo" : "razorpay", orderId, SUB_PRICE_RS, isDemo]
+        [userId, sub.id, isDemo ? "demo" : "razorpay", orderId, SUB_PRICE_RS, isDemo]
       );
       return sub;
     });
@@ -88,8 +113,23 @@ export function createSubscriptionsRouter(db, requireAuth) {
     });
   });
 
-  async function activateOrder(tx, { orderId, paymentId, signature, webhookVerified, rawPayload }) {
-    const { rows: payRows } = await tx.query(
+  async function activateOrder(
+    tx: QueryExecutor,
+    {
+      orderId,
+      paymentId,
+      signature,
+      webhookVerified,
+      rawPayload,
+    }: {
+      orderId: string;
+      paymentId: string;
+      signature: string;
+      webhookVerified: boolean;
+      rawPayload: string;
+    }
+  ) {
+    const { rows: payRows } = await tx.query<PaymentRow>(
       "SELECT * FROM payments WHERE order_id = $1",
       [orderId]
     );
@@ -99,7 +139,10 @@ export function createSubscriptionsRouter(db, requireAuth) {
       if (webhookVerified && !payment.webhook_verified) {
         await tx.query("UPDATE payments SET webhook_verified = TRUE WHERE id = $1", [payment.id]);
       }
-      const { rows: s } = await tx.query("SELECT * FROM subscriptions WHERE id = $1", [payment.subscription_id]);
+      const { rows: s } = await tx.query<SubscriptionRow>(
+        "SELECT * FROM subscriptions WHERE id = $1",
+        [payment.subscription_id]
+      );
       return { payment, subscription: s[0], alreadyVerified: true };
     }
 
@@ -111,7 +154,7 @@ export function createSubscriptionsRouter(db, requireAuth) {
     );
 
     // Renewal support: extend from current active expiry if not yet expired
-    const { rows: currentActive } = await tx.query(
+    const { rows: currentActive } = await tx.query<{ expires_at: string }>(
       "SELECT expires_at FROM subscriptions WHERE user_id = $1 AND status = 'active' AND expires_at > NOW() ORDER BY expires_at DESC LIMIT 1",
       [payment.user_id]
     );
@@ -122,10 +165,12 @@ export function createSubscriptionsRouter(db, requireAuth) {
       : [payment.subscription_id];
 
     if (currentActive[0]) {
-      await tx.query("UPDATE subscriptions SET status = 'expired' WHERE user_id = $1 AND status = 'active'", [payment.user_id]);
+      await tx.query("UPDATE subscriptions SET status = 'expired' WHERE user_id = $1 AND status = 'active'", [
+        payment.user_id,
+      ]);
     }
 
-    const { rows: subRows } = await tx.query(
+    const { rows: subRows } = await tx.query<SubscriptionRow>(
       `UPDATE subscriptions
        SET status = 'active', starts_at = ${startsExpr}, expires_at = ${expiresExpr}
        WHERE id = $1
@@ -145,25 +190,41 @@ export function createSubscriptionsRouter(db, requireAuth) {
   }
 
   router.post("/verify", requireAuth, requireRole("influencer"), async (req, res) => {
-    const { orderId, paymentId, signature } = req.body || {};
-    if (!orderId) return res.status(400).json({ error: "orderId is required" });
+    const userId = req.user!.id;
+    const { orderId, paymentId, signature } = (req.body || {}) as {
+      orderId?: unknown;
+      paymentId?: string;
+      signature?: string;
+    };
+    if (!orderId) {
+      res.status(400).json({ error: "orderId is required" });
+      return;
+    }
 
-    const { rows: payRows } = await db.query(
+    const { rows: payRows } = await db.query<PaymentRow>(
       "SELECT * FROM payments WHERE order_id = $1 AND user_id = $2",
-      [String(orderId), req.user.id]
+      [String(orderId), userId]
     );
     const payment = payRows[0];
-    if (!payment) return res.status(404).json({ error: "Payment order not found" });
+    if (!payment) {
+      res.status(404).json({ error: "Payment order not found" });
+      return;
+    }
 
     if (!payment.is_simulated) {
       const secret = process.env.RAZORPAY_KEY_SECRET;
+      if (!secret) {
+        res.status(500).json({ error: "Razorpay secret not configured" });
+        return;
+      }
       const expected = crypto
         .createHmac("sha256", secret)
         .update(`${orderId}|${paymentId || ""}`)
         .digest("hex");
       if (!paymentId || !signature || expected !== signature) {
         await db.query("UPDATE payments SET status = 'failed' WHERE id = $1", [payment.id]);
-        return res.status(400).json({ error: "Invalid Razorpay payment signature" });
+        res.status(400).json({ error: "Invalid Razorpay payment signature" });
+        return;
       }
     }
 
@@ -178,7 +239,7 @@ export function createSubscriptionsRouter(db, requireAuth) {
       })
     );
 
-    res.json({ verified: true, isSimulated: payment.is_simulated, subscription: result.subscription });
+    res.json({ verified: true, isSimulated: payment.is_simulated, subscription: result?.subscription ?? null });
   });
 
   // Backend webhook for Razorpay payment.captured / order.paid verification
@@ -190,18 +251,23 @@ export function createSubscriptionsRouter(db, requireAuth) {
     if (webhookSecret) {
       const expected = crypto.createHmac("sha256", webhookSecret).update(rawBody).digest("hex");
       if (!sig || sig !== expected) {
-        return res.status(400).json({ error: "Invalid webhook signature" });
+        res.status(400).json({ error: "Invalid webhook signature" });
+        return;
       }
     }
 
-    const event = req.body?.event;
-    const entity = req.body?.payload?.payment?.entity;
+    const event = req.body?.event as string | undefined;
+    const entity = req.body?.payload?.payment?.entity as { order_id?: string; id?: string } | undefined;
     if (event !== "payment.captured" && event !== "order.paid") {
-      return res.json({ ignored: true });
+      res.json({ ignored: true });
+      return;
     }
     const orderId = entity?.order_id;
     const paymentId = entity?.id || `pay_wh_${Date.now()}`;
-    if (!orderId) return res.status(400).json({ error: "Missing order_id in webhook payload" });
+    if (!orderId) {
+      res.status(400).json({ error: "Missing order_id in webhook payload" });
+      return;
+    }
 
     const activated = await db.transaction((tx) =>
       activateOrder(tx, {
@@ -212,7 +278,10 @@ export function createSubscriptionsRouter(db, requireAuth) {
         rawPayload: rawBody,
       })
     );
-    if (!activated) return res.status(404).json({ error: "Order not found" });
+    if (!activated) {
+      res.status(404).json({ error: "Order not found" });
+      return;
+    }
     res.json({ ok: true, webhookVerified: true, subscriptionId: activated.subscription?.id });
   });
 

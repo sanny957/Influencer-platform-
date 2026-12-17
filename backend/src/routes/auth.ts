@@ -1,17 +1,19 @@
 import crypto from "node:crypto";
-import { Router } from "express";
-import { hashPassword, signToken, verifyPassword } from "../auth.js";
-import { getActiveSubscription, logAudit, notifyAdmins } from "../services.js";
+import { Router, type RequestHandler } from "express";
+import { hashPassword, signToken, verifyPassword } from "../auth.ts";
+import { getActiveSubscription, logAudit, notifyAdmins } from "../services.ts";
+import { HttpError, type AuthUser, type DbClient, type UserRole } from "../types.ts";
 
-function makeReferralCode(name) {
-  const prefix = String(name || "CR")
-    .replace(/[^a-zA-Z]/g, "")
-    .toUpperCase()
-    .slice(0, 5) || "CR";
+function makeReferralCode(name: string): string {
+  const prefix =
+    String(name || "CR")
+      .replace(/[^a-zA-Z]/g, "")
+      .toUpperCase()
+      .slice(0, 5) || "CR";
   return `${prefix}${crypto.randomBytes(2).toString("hex").toUpperCase()}`;
 }
 
-export function createAuthRouter(db, requireAuth) {
+export function createAuthRouter(db: DbClient, requireAuth: RequestHandler): Router {
   const router = Router();
 
   router.post("/register", async (req, res) => {
@@ -28,32 +30,44 @@ export function createAuthRouter(db, requireAuth) {
       city,
       portfolioUrl = "",
       referralCode = "",
-    } = req.body || {};
+    } = (req.body || {}) as Record<string, unknown>;
 
     const cleanEmail = String(email || "").trim().toLowerCase();
     const followers = Number(totalFollowers);
-    if (!fullName || !cleanEmail || !cleanEmail.includes("@") || !phone || !password || password.length < 6 || !niche || !city) {
-      return res.status(400).json({
+    const passwordStr = String(password || "");
+    if (
+      !fullName ||
+      !cleanEmail ||
+      !cleanEmail.includes("@") ||
+      !phone ||
+      passwordStr.length < 6 ||
+      !niche ||
+      !city
+    ) {
+      res.status(400).json({
         error: "Full name, valid email, phone, password (6+ chars), niche, and city are required",
       });
+      return;
     }
     if (!Number.isInteger(followers) || followers < 0) {
-      return res.status(400).json({ error: "Total followers must be a non-negative integer" });
+      res.status(400).json({ error: "Total followers must be a non-negative integer" });
+      return;
     }
 
     try {
       const result = await db.transaction(async (tx) => {
-        const { rows: existing } = await tx.query("SELECT id FROM users WHERE email = $1", [cleanEmail]);
+        const { rows: existing } = await tx.query<{ id: number }>(
+          "SELECT id FROM users WHERE email = $1",
+          [cleanEmail]
+        );
         if (existing.length > 0) {
-          const err = new Error("Email already registered");
-          err.status = 409;
-          throw err;
+          throw new HttpError(409, "Email already registered");
         }
 
-        let referrerUserId = null;
+        let referrerUserId: number | null = null;
         const cleanRef = String(referralCode || "").trim().toUpperCase();
         if (cleanRef) {
-          const { rows: refRows } = await tx.query(
+          const { rows: refRows } = await tx.query<{ user_id: number }>(
             "SELECT user_id FROM influencer_profiles WHERE referral_code = $1",
             [cleanRef]
           );
@@ -62,16 +76,16 @@ export function createAuthRouter(db, requireAuth) {
           }
         }
 
-        const { rows: userRows } = await tx.query(
+        const { rows: userRows } = await tx.query<AuthUser>(
           "INSERT INTO users (email, password_hash, role) VALUES ($1, $2, 'influencer') RETURNING id, email, role, status",
-          [cleanEmail, hashPassword(password)]
+          [cleanEmail, hashPassword(passwordStr)]
         );
         const user = userRows[0];
 
         // Prevent self-referral by email/id even if code somehow collided
         if (referrerUserId === user.id) referrerUserId = null;
 
-        const ownCode = makeReferralCode(fullName);
+        const ownCode = makeReferralCode(String(fullName));
         await tx.query(
           `INSERT INTO influencer_profiles
             (user_id, full_name, phone, instagram_username, youtube_channel, other_socials, total_followers, niche, city, portfolio_url, referral_code, referred_by_user_id)
@@ -121,26 +135,35 @@ export function createAuthRouter(db, requireAuth) {
         user: { ...result.user, fullName: String(fullName).trim(), referralCode: result.ownCode },
       });
     } catch (err) {
-      res.status(err.status || 500).json({ error: err.message || "Registration failed" });
+      const status = err instanceof HttpError ? err.status : 500;
+      const message = err instanceof Error ? err.message : "Registration failed";
+      res.status(status).json({ error: message });
     }
   });
 
   router.post("/login", async (req, res) => {
-    const { email, password, role } = req.body || {};
+    const { email, password, role } = (req.body || {}) as {
+      email?: unknown;
+      password?: unknown;
+      role?: UserRole;
+    };
     const cleanEmail = String(email || "").trim().toLowerCase();
-    const { rows } = await db.query(
+    const { rows } = await db.query<AuthUser & { password_hash: string }>(
       "SELECT id, email, password_hash, role, status FROM users WHERE email = $1",
       [cleanEmail]
     );
     const user = rows[0];
     if (!user || !verifyPassword(String(password || ""), user.password_hash)) {
-      return res.status(401).json({ error: "Invalid email or password" });
+      res.status(401).json({ error: "Invalid email or password" });
+      return;
     }
     if (role && user.role !== role) {
-      return res.status(403).json({ error: `Please use the ${user.role} login portal` });
+      res.status(403).json({ error: `Please use the ${user.role} login portal` });
+      return;
     }
     if (user.status !== "active") {
-      return res.status(403).json({ error: "Your account is suspended. Contact admin." });
+      res.status(403).json({ error: "Your account is suspended. Contact admin." });
+      return;
     }
     const token = signToken({ sub: user.id, role: user.role });
     await logAudit(db, user.id, "user_login", "user", user.id, user.role);
@@ -149,9 +172,10 @@ export function createAuthRouter(db, requireAuth) {
 
   router.post("/forgot-password", async (req, res) => {
     const cleanEmail = String(req.body?.email || "").trim().toLowerCase();
-    const { rows } = await db.query("SELECT id FROM users WHERE email = $1", [cleanEmail]);
+    const { rows } = await db.query<{ id: number }>("SELECT id FROM users WHERE email = $1", [cleanEmail]);
     if (!rows[0]) {
-      return res.json({ message: "If that email exists, a reset token has been generated." });
+      res.json({ message: "If that email exists, a reset token has been generated." });
+      return;
     }
     const token = crypto.randomBytes(16).toString("hex");
     await db.query(
@@ -163,16 +187,18 @@ export function createAuthRouter(db, requireAuth) {
   });
 
   router.post("/reset-password", async (req, res) => {
-    const { token, newPassword } = req.body || {};
+    const { token, newPassword } = (req.body || {}) as { token?: unknown; newPassword?: unknown };
     if (!token || !newPassword || String(newPassword).length < 6) {
-      return res.status(400).json({ error: "Valid token and password (6+ chars) required" });
+      res.status(400).json({ error: "Valid token and password (6+ chars) required" });
+      return;
     }
-    const { rows } = await db.query(
+    const { rows } = await db.query<{ id: number }>(
       "SELECT id FROM users WHERE reset_token = $1 AND reset_token_expires_at > NOW()",
       [String(token).trim()]
     );
     if (!rows[0]) {
-      return res.status(400).json({ error: "Invalid or expired reset token" });
+      res.status(400).json({ error: "Invalid or expired reset token" });
+      return;
     }
     await db.query(
       "UPDATE users SET password_hash = $1, reset_token = NULL, reset_token_expires_at = NULL WHERE id = $2",
@@ -182,15 +208,17 @@ export function createAuthRouter(db, requireAuth) {
   });
 
   router.get("/me", requireAuth, async (req, res) => {
-    if (req.user.role === "admin") {
-      const { rows } = await db.query("SELECT full_name, title FROM admin_profiles WHERE user_id = $1", [req.user.id]);
-      return res.json({ user: req.user, profile: rows[0] || { full_name: "Administrator" } });
+    const user = req.user!;
+    if (user.role === "admin") {
+      const { rows } = await db.query("SELECT full_name, title FROM admin_profiles WHERE user_id = $1", [user.id]);
+      res.json({ user, profile: rows[0] || { full_name: "Administrator" } });
+      return;
     }
-    const { rows: prof } = await db.query("SELECT * FROM influencer_profiles WHERE user_id = $1", [req.user.id]);
-    const activeSub = await getActiveSubscription(db, req.user.id);
-    const { rows: sc } = await db.query("SELECT * FROM scorecards WHERE user_id = $1", [req.user.id]);
+    const { rows: prof } = await db.query("SELECT * FROM influencer_profiles WHERE user_id = $1", [user.id]);
+    const activeSub = await getActiveSubscription(db, user.id);
+    const { rows: sc } = await db.query("SELECT * FROM scorecards WHERE user_id = $1", [user.id]);
     res.json({
-      user: req.user,
+      user,
       profile: prof[0] || null,
       subscription: activeSub,
       isSubscribed: Boolean(activeSub),
@@ -199,7 +227,7 @@ export function createAuthRouter(db, requireAuth) {
   });
 
   router.post("/logout", requireAuth, async (req, res) => {
-    await logAudit(db, req.user.id, "user_logout", "user", req.user.id, "");
+    await logAudit(db, req.user!.id, "user_logout", "user", req.user!.id, "");
     res.json({ ok: true });
   });
 

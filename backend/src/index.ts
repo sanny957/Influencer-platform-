@@ -1,6 +1,6 @@
-import { createDb, runMigrations } from "./db.js";
-import { ensureSeedData } from "./seed.js";
-import { createApp } from "./app.js";
+import { createDb, runMigrations } from "./db.ts";
+import { ensureSeedData } from "./seed.ts";
+import { createApp } from "./app.ts";
 
 const PORT = Number(process.env.PORT || 4000);
 
@@ -10,7 +10,9 @@ await ensureSeedData(db);
 
 const app = createApp(db);
 const server = app.listen(PORT, () => {
-  console.log(`Influencer Opportunity Platform API listening on http://localhost:${PORT} (db=${db.mode})`);
+  console.log(
+    `Influencer Opportunity Platform API listening on http://localhost:${PORT} (db=${db.mode})`,
+  );
 });
 
 process.on("SIGINT", async () => {

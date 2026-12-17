@@ -3,7 +3,8 @@
 Full-stack brand-influencer marketplace and CRM with a **₹99 Creator Pass** gate, **Razorpay + Demo payment verification**, **8-stage Kanban pipeline**, **Bronze/Silver/Gold gamification**, and **₹100 referral rewards**.
 
 ## Tech Stack
-- **Backend**: Node.js, Express, PostgreSQL (`pg` when `DATABASE_URL` is set, or embedded persistent `@electric-sql/pglite` in `./data/pgdata`)
+
+- **Backend**: Node.js (TypeScript), Express, PostgreSQL (`pg` when `DATABASE_URL` is set, or embedded persistent `@electric-sql/pglite` in `./data/pgdata`)
 - **Web Frontend**: React, TypeScript, Tailwind CSS, Recharts (Light Blue + Dark Black/Gold themes)
 - **Mobile / Cross-Platform Client**: Flutter (`flutter_app/`) connected to the same REST API
 
@@ -26,6 +27,7 @@ Full-stack brand-influencer marketplace and CRM with a **₹99 Creator Pass** ga
    ```
 
 ## Demo Accounts (Seeded Automatically)
+
 - **Admin CRM**: `admin@influencerhub.in` / `Admin@123`
 - **Free Influencer (₹99 Blurred Gate)**: `rohan@creator.in` / `Creator@123`
 - **Subscribed Influencers**: `aarav@creator.in`, `priya@creator.in`, `meera@creator.in` / `Creator@123`
