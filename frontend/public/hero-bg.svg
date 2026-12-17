@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" fill="none">
+  <defs>
+    <radialGradient id="g1" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(320 140) rotate(35) scale(520 320)">
+      <stop stop-color="#D4A24C" stop-opacity="0.14"/>
+      <stop offset="1" stop-color="#070709" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="g2" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(1280 740) rotate(-25) scale(480 300)">
+      <stop stop-color="#D4A24C" stop-opacity="0.10"/>
+      <stop offset="1" stop-color="#070709" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="arc1" x1="120" y1="80" x2="1480" y2="820" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#E2B659" stop-opacity="0"/>
+      <stop offset="0.5" stop-color="#E2B659" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#D4A24C" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="arc2" x1="1480" y1="100" x2="180" y2="840" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0.12"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect width="1600" height="900" fill="url(#g1)"/>
+  <rect width="1600" height="900" fill="url(#g2)"/>
+  <path d="M-80 620 C 320 280, 980 220, 1680 540" stroke="url(#arc1)" stroke-width="1"/>
+  <path d="M-60 260 C 420 560, 1080 520, 1680 180" stroke="url(#arc2)" stroke-width="1"/>
+</svg>

@@ -1,0 +1,10 @@
+{
+  "name": "influencer-opportunity-platform",
+  "private": true,
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "npm --prefix frontend run build",
+    "start": "node backend/src/index.js",
+    "test": "node --test backend/tests/*.test.js"
+  }
+}

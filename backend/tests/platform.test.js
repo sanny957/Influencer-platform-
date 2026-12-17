@@ -1,0 +1,197 @@
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import { after, before, test } from "node:test";
+import { createDb, runMigrations } from "../src/db.js";
+import { ensureSeedData } from "../src/seed.js";
+import { createApp } from "../src/app.js";
+
+let db;
+let server;
+let baseUrl;
+
+async function req(path, { method = "GET", body, token, headers = {} } = {}) {
+  const res = await fetch(`${baseUrl}${path}`, {
+    method,
+    headers: {
+      ...(body ? { "Content-Type": "application/json" } : {}),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...headers,
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  let json = null;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    json = text;
+  }
+  return { status: res.status, data: json, raw: text };
+}
+
+before(async () => {
+  process.env.RAZORPAY_WEBHOOK_SECRET = "test_wh_secret";
+  db = await createDb({ dataDir: "memory://" });
+  await runMigrations(db);
+  await ensureSeedData(db);
+  const app = createApp(db);
+  await new Promise((resolve) => {
+    server = app.listen(0, "127.0.0.1", () => {
+      const addr = server.address();
+      baseUrl = `http://127.0.0.1:${addr.port}`;
+      resolve();
+    });
+  });
+});
+
+after(async () => {
+  server?.close();
+  await db?.close();
+});
+
+test("enforces ₹99 gate, Razorpay webhook verification, gamification, referrals, and admin RBAC", async () => {
+  // 1. Register referrer & referred influencer (free)
+  const reg1 = await req("/api/auth/register", {
+    method: "POST",
+    body: {
+      fullName: "Neha Test",
+      email: "neha.test@creator.in",
+      phone: "9999900001",
+      password: "Password123",
+      totalFollowers: 25000,
+      niche: "Tech & Gadgets",
+      city: "Delhi",
+    },
+  });
+  assert.equal(reg1.status, 201);
+  const referrerCode = reg1.data.user.referralCode;
+  const referrerToken = reg1.data.token;
+
+  const reg2 = await req("/api/auth/register", {
+    method: "POST",
+    body: {
+      fullName: "Karan Test",
+      email: "karan.test@creator.in",
+      phone: "9999900002",
+      password: "Password123",
+      totalFollowers: 30000,
+      niche: "Tech & Gadgets",
+      city: "Mumbai",
+      referralCode: referrerCode,
+    },
+  });
+  assert.equal(reg2.status, 201);
+  const karanToken = reg2.data.token;
+
+  // 2. Influencer cannot access admin endpoints
+  const forbidden = await req("/api/admin/overview", { token: karanToken });
+  assert.equal(forbidden.status, 403);
+
+  // 3. Free user sees blurred cards with zero brand/compensation leak and cannot accept
+  const lockedOpps = await req("/api/influencer/opportunities", { token: karanToken });
+  assert.equal(lockedOpps.status, 200);
+  assert.equal(lockedOpps.data.isSubscribed, false);
+  assert.ok(lockedOpps.data.totalAvailable >= 5);
+  const sampleLocked = lockedOpps.data.opportunities[0];
+  assert.equal(sampleLocked.locked, true);
+  assert.equal(sampleLocked.brand_name, undefined);
+  assert.equal(sampleLocked.compensation, undefined);
+  assert.equal(sampleLocked.description, undefined);
+
+  const blockedAccept = await req(`/api/influencer/opportunities/${sampleLocked.id}/respond`, {
+    method: "POST",
+    token: karanToken,
+    body: { decision: "accepted" },
+  });
+  assert.equal(blockedAccept.status, 402);
+
+  // 4. Create ₹99 order and activate via signed Razorpay webhook
+  const order = await req("/api/subscriptions/create-order", { method: "POST", token: karanToken });
+  assert.equal(order.status, 201);
+  assert.equal(order.data.amountRs, 99);
+
+  const whPayload = {
+    event: "payment.captured",
+    payload: { payment: { entity: { id: "pay_wh_123", order_id: order.data.orderId } } },
+  };
+  const whRaw = JSON.stringify(whPayload);
+  const whSig = crypto.createHmac("sha256", "test_wh_secret").update(whRaw).digest("hex");
+  const whRes = await req("/api/subscriptions/webhook", {
+    method: "POST",
+    body: whPayload,
+    headers: { "x-razorpay-signature": whSig },
+  });
+  assert.equal(whRes.status, 200);
+  assert.equal(whRes.data.webhookVerified, true);
+
+  // 5. Unlocked opportunities now visible and can be accepted / passed once
+  const unlocked = await req("/api/influencer/opportunities", { token: karanToken });
+  assert.equal(unlocked.data.isSubscribed, true);
+  assert.ok(unlocked.data.opportunities[0].brand_name);
+  assert.ok(unlocked.data.opportunities[0].compensation);
+
+  const opp1 = unlocked.data.opportunities[0].id;
+  const opp2 = unlocked.data.opportunities[1].id;
+
+  const acceptRes = await req(`/api/influencer/opportunities/${opp1}/respond`, {
+    method: "POST",
+    token: karanToken,
+    body: { decision: "accepted" },
+  });
+  assert.equal(acceptRes.status, 201);
+  const appId = acceptRes.data.application.id;
+
+  const dupRes = await req(`/api/influencer/opportunities/${opp1}/respond`, {
+    method: "POST",
+    token: karanToken,
+    body: { decision: "accepted" },
+  });
+  assert.equal(dupRes.status, 409);
+
+  const passRes = await req(`/api/influencer/opportunities/${opp2}/respond`, {
+    method: "POST",
+    token: karanToken,
+    body: { decision: "passed" },
+  });
+  assert.equal(passRes.status, 201);
+
+  // 6. Referrer sees qualifying ₹100 pending reward
+  const refStatus = await req("/api/influencer/referrals", { token: referrerToken });
+  assert.equal(refStatus.status, 200);
+  assert.equal(refStatus.data.summary.successfulReferrals, 1);
+  assert.equal(refStatus.data.summary.pendingRewardsRs, 100);
+
+  // 7. Admin logs in, completes application (+50 +15 +20 = 90 total pts), approves & pays ₹100 referral, exports CSV
+  const adminLogin = await req("/api/auth/login", {
+    method: "POST",
+    body: { email: "admin@influencerhub.in", password: "Admin@123", role: "admin" },
+  });
+  assert.equal(adminLogin.status, 200);
+  const adminToken = adminLogin.data.token;
+
+  const completeRes = await req(`/api/admin/applications/${appId}`, {
+    method: "PATCH",
+    token: adminToken,
+    body: { stage: "Completed", rating: 5, feedbackComment: "Awesome reel!", metDeadline: true, excellentFeedback: true },
+  });
+  assert.equal(completeRes.status, 200);
+
+  const karanDash = await req("/api/influencer/dashboard", { token: karanToken });
+  assert.equal(karanDash.data.kpis.currentPoints, 90); // 5 + 50 + 15 + 20
+  assert.equal(karanDash.data.kpis.completedCampaigns, 1);
+
+  const adminRefs = await req("/api/admin/referrals", { token: adminToken });
+  const nehaReward = adminRefs.data.referrals.find((r) => r.referred_email === "karan.test@creator.in");
+  assert.equal(nehaReward.amount_rs, 100);
+
+  const payReward = await req(`/api/admin/referrals/rewards/${nehaReward.reward_id}`, {
+    method: "PATCH",
+    token: adminToken,
+    body: { action: "pay", payoutReference: "UPI-TEST-100" },
+  });
+  assert.equal(payReward.status, 200);
+
+  const csvRes = await req("/api/admin/reports/export", { token: adminToken });
+  assert.equal(csvRes.status, 200);
+  assert.match(csvRes.raw, /payment_id,influencer_name/);
+});

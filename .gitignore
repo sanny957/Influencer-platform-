@@ -1,0 +1,17 @@
+node_modules/
+data/
+__pycache__/
+*.mp4
+.env
+.env.local
+*.db
+*.db-journal
+
+frontend/dist/
+
+flutter_app/build/
+flutter_app/.dart_tool/
+flutter_app/.idea/
+flutter_app/*.iml
+.flutter-plugins
+.flutter-plugins-dependencies
