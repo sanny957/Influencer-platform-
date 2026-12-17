@@ -1,7 +1,6 @@
 import type { ErrorRequestHandler } from "express";
 import { ZodError } from "zod";
 import { HttpError } from "../common/errors.ts";
-import { sendError } from "../common/response.ts";
 import { logger } from "../lib/logger.ts";
 
 const PG_ERROR_MAP: Record<string, { status: number; message: string }> = {
@@ -13,7 +12,7 @@ const PG_ERROR_MAP: Record<string, { status: number; message: string }> = {
 
 export const globalErrorHandler: ErrorRequestHandler = (
   err,
-  _req,
+  req,
   res,
   next,
 ) => {
@@ -23,35 +22,37 @@ export const globalErrorHandler: ErrorRequestHandler = (
   }
 
   if (err instanceof HttpError) {
-    sendError(res, err.status, err.message);
+    res.status(err.status).json({ error: err.message });
     return;
   }
 
   if (err instanceof ZodError) {
-    sendError(res, 400, err.issues[0]?.message || "Validation failed");
+    res
+      .status(400)
+      .json({ error: err.issues[0]?.message || "Validation failed" });
     return;
   }
 
   const bodyErr = err as { type?: string };
   if (bodyErr?.type === "entity.parse.failed") {
-    sendError(res, 400, "Invalid JSON request body");
+    res.status(400).json({ error: "Invalid JSON request body" });
     return;
   }
   if (bodyErr?.type === "entity.too.large") {
-    sendError(res, 413, "Request payload too large");
+    res.status(413).json({ error: "Request payload too large" });
     return;
   }
 
   const pgErr = err as { code?: string };
   if (pgErr?.code && PG_ERROR_MAP[pgErr.code]) {
     const mapped = PG_ERROR_MAP[pgErr.code];
-    sendError(res, mapped.status, mapped.message);
+    res.status(mapped.status).json({ error: mapped.message });
     return;
   }
 
   logger.error(
-    { err, method: _req.method, path: _req.originalUrl },
+    { err, method: req.method, path: req.originalUrl },
     "Unhandled server error",
   );
-  sendError(res, 500, "Internal server error");
+  res.status(500).json({ error: "Internal server error" });
 };

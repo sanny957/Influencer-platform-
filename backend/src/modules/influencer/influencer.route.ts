@@ -1,5 +1,6 @@
 import { Router, type RequestHandler } from "express";
-import { parsePositiveInt } from "../../common/http.ts";
+import { markNotificationsRead } from "../../common/domain.ts";
+import { parsePositiveInt } from "../../common/validation.ts";
 import { requireRole } from "../../middlewares/auth.ts";
 import type { DbClient } from "../../types/index.ts";
 import {
@@ -54,18 +55,15 @@ export function createInfluencerRoutes(
   });
 
   router.post("/notifications/read-all", async (req, res) => {
-    await db.query(
-      "UPDATE notifications SET is_read = TRUE WHERE user_id = $1",
-      [req.user!.id],
-    );
+    await markNotificationsRead(db, req.user!.id);
     res.json({ ok: true });
   });
 
   router.post("/notifications/:id/read", async (req, res) => {
-    const id = parsePositiveInt(req.params.id, "notification ID");
-    await db.query(
-      "UPDATE notifications SET is_read = TRUE WHERE id = $1 AND user_id = $2",
-      [id, req.user!.id],
+    await markNotificationsRead(
+      db,
+      req.user!.id,
+      parsePositiveInt(req.params.id, "notification ID"),
     );
     res.json({ ok: true });
   });

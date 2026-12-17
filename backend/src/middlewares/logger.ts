@@ -4,7 +4,7 @@ import { logger } from "../lib/logger.ts";
 export const requestLogger: RequestHandler = (req, res, next) => {
   const start = performance.now();
   res.on("finish", () => {
-    const durationMs = Math.round((performance.now() - start) * 100) / 100;
+    const durationMs = Number((performance.now() - start).toFixed(2));
     const fields = {
       method: req.method,
       path: req.originalUrl,

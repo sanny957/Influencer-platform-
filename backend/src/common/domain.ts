@@ -49,6 +49,23 @@ export const notifyAdmins = (
   message: string,
 ): Promise<void> => notifyRole(db, "admin", type, title, message);
 
+export async function markNotificationsRead(
+  db: QueryExecutor,
+  userId: number,
+  notificationId?: number,
+): Promise<void> {
+  if (notificationId !== undefined) {
+    await db.query(
+      "UPDATE notifications SET is_read = TRUE WHERE id = $1 AND user_id = $2",
+      [notificationId, userId],
+    );
+    return;
+  }
+  await db.query("UPDATE notifications SET is_read = TRUE WHERE user_id = $1", [
+    userId,
+  ]);
+}
+
 export async function logAudit(
   db: QueryExecutor,
   actorUserId: number | null,
@@ -80,46 +97,6 @@ export async function getActiveSubscription(
   return rows[0] || null;
 }
 
-export async function recomputeMedal(
-  db: QueryExecutor,
-  userId: number,
-  totalPoints: number,
-): Promise<MedalCode> {
-  const [{ rows: medals }, { rows: prevRows }] = await Promise.all([
-    db.query<{ code: MedalCode; name: string; min_points: number }>(
-      "SELECT code, name, min_points FROM medals ORDER BY min_points DESC",
-    ),
-    db.query<{ current_medal_code: MedalCode }>(
-      "SELECT current_medal_code FROM scorecards WHERE user_id = $1",
-      [userId],
-    ),
-  ]);
-
-  const matched = medals.find((m) => totalPoints >= m.min_points);
-  const nextCode: MedalCode = matched?.code ?? "BRONZE";
-  const nextName = matched?.name ?? "Bronze Medal";
-  const prevCode: MedalCode = prevRows[0]?.current_medal_code ?? "BRONZE";
-
-  await db.query(
-    "UPDATE scorecards SET current_medal_code = $1, updated_at = NOW() WHERE user_id = $2",
-    [nextCode, userId],
-  );
-  if (
-    nextCode !== prevCode &&
-    totalPoints > 0 &&
-    MEDAL_RANK[nextCode] > MEDAL_RANK[prevCode]
-  ) {
-    await createNotification(
-      db,
-      userId,
-      "medal_upgraded",
-      `Medal Upgraded to ${nextName}!`,
-      `Congratulations! Your scorecard reached ${totalPoints} points and unlocked ${nextName}.`,
-    );
-  }
-  return nextCode;
-}
-
 export async function awardPoints(
   db: QueryExecutor,
   {
@@ -148,16 +125,42 @@ export async function awardPoints(
      VALUES ($1, $2, $3, $4, $5, $6)`,
     [userId, applicationId, ruleKey, pts, reason, awardedBy],
   );
-  const { rows: sc } = await db.query<{ total_points: number }>(
-    `UPDATE scorecards
-     SET total_points = GREATEST(0, total_points + $1), updated_at = NOW()
-     WHERE user_id = $2
-     RETURNING total_points`,
-    [pts, userId],
-  );
+  const [{ rows: sc }, { rows: medals }] = await Promise.all([
+    db.query<{ total_points: number; current_medal_code: MedalCode }>(
+      `UPDATE scorecards
+       SET total_points = GREATEST(0, total_points + $1), updated_at = NOW()
+       WHERE user_id = $2
+       RETURNING total_points, current_medal_code`,
+      [pts, userId],
+    ),
+    db.query<{ code: MedalCode; name: string; min_points: number }>(
+      "SELECT code, name, min_points FROM medals ORDER BY min_points DESC",
+    ),
+  ]);
+
   const totalPoints = sc[0]?.total_points ?? 0;
-  const medalCode = await recomputeMedal(db, userId, totalPoints);
-  return { pointsAwarded: pts, totalPoints, medalCode };
+  const prevCode: MedalCode = sc[0]?.current_medal_code ?? "BRONZE";
+  const matched = medals.find((m) => totalPoints >= m.min_points);
+  const nextCode: MedalCode = matched?.code ?? "BRONZE";
+  const nextName = matched?.name ?? "Bronze Medal";
+
+  if (nextCode !== prevCode) {
+    await db.query(
+      "UPDATE scorecards SET current_medal_code = $1, updated_at = NOW() WHERE user_id = $2",
+      [nextCode, userId],
+    );
+    if (totalPoints > 0 && MEDAL_RANK[nextCode] > MEDAL_RANK[prevCode]) {
+      await createNotification(
+        db,
+        userId,
+        "medal_upgraded",
+        `Medal Upgraded to ${nextName}!`,
+        `Congratulations! Your scorecard reached ${totalPoints} points and unlocked ${nextName}.`,
+      );
+    }
+  }
+
+  return { pointsAwarded: pts, totalPoints, medalCode: nextCode };
 }
 
 export async function qualifyReferralOnSubscription(

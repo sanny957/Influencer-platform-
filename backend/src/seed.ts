@@ -1,3 +1,4 @@
+import { REFERRAL_REWARD_RS, SUBSCRIPTION_PRICE_RS } from "./config/index.ts";
 import { hashPassword } from "./lib/crypto.ts";
 import type { DbClient } from "./types/index.ts";
 
@@ -173,19 +174,29 @@ export async function ensureSeedData(db: DbClient): Promise<boolean> {
       if (c.subscribed) {
         const { rows: subRows } = await tx.query<{ id: number }>(
           `INSERT INTO subscriptions (user_id, plan_name, amount_rs, status, is_simulated, starts_at, expires_at)
-           VALUES ($1, 'Creator Pass ₹99', 99, 'active', TRUE, NOW() - INTERVAL '10 days', NOW() + INTERVAL '20 days')
+           VALUES ($1, $2, $3, 'active', TRUE, NOW() - INTERVAL '10 days', NOW() + INTERVAL '20 days')
            RETURNING id`,
-          [uid],
+          [
+            uid,
+            `Creator Pass ₹${SUBSCRIPTION_PRICE_RS}`,
+            SUBSCRIPTION_PRICE_RS,
+          ],
         );
         await tx.query(
           `INSERT INTO payments (user_id, subscription_id, gateway, order_id, payment_id, amount_rs, status, is_simulated, webhook_verified)
-           VALUES ($1, $2, 'demo', $3, $4, 99, 'verified', TRUE, TRUE)`,
-          [uid, subRows[0].id, `order_seed_${uid}`, `pay_seed_${uid}`],
+           VALUES ($1, $2, 'demo', $3, $4, $5, 'verified', TRUE, TRUE)`,
+          [
+            uid,
+            subRows[0].id,
+            `order_seed_${uid}`,
+            `pay_seed_${uid}`,
+            SUBSCRIPTION_PRICE_RS,
+          ],
         );
       }
     }
 
-    // Seed referral + ₹100 reward for Aarav -> Priya
+    // Seed referral + reward for Aarav -> Priya
     const { rows: refRows } = await tx.query<{ id: number }>(
       `INSERT INTO referrals (referrer_user_id, referred_user_id, referral_code, status)
        VALUES ($1, $2, 'AARAV99', 'qualified') RETURNING id`,
@@ -193,8 +204,8 @@ export async function ensureSeedData(db: DbClient): Promise<boolean> {
     );
     await tx.query(
       `INSERT INTO referral_rewards (referral_id, referrer_user_id, amount_rs, status, payout_reference, reviewed_by, paid_at)
-       VALUES ($1, $2, 100, 'paid', 'UPI-REF-100-SEED', $3, NOW() - INTERVAL '5 days')`,
-      [refRows[0].id, creatorIds[0], adminId],
+       VALUES ($1, $2, $3, 'paid', 'UPI-REF-100-SEED', $4, NOW() - INTERVAL '5 days')`,
+      [refRows[0].id, creatorIds[0], REFERRAL_REWARD_RS, adminId],
     );
 
     const brandsData = [
@@ -426,10 +437,16 @@ export async function ensureSeedData(db: DbClient): Promise<boolean> {
     // Seed notifications & admin note
     await tx.query(
       `INSERT INTO notifications (user_id, type, title, message) VALUES
-         ($1, 'referral_reward_earned', '₹100 Referral Paid', 'Your ₹100 referral reward for Priya Nair has been marked paid.'),
+         ($1, 'referral_reward_earned', $4, $5),
          ($2, 'new_opportunity', 'New Campaign Live: Midnight Cravings', 'Zepto Express published a new opportunity matching creators.'),
          ($3, 'new_registration', 'Seeded Demo Workspace Ready', '4 influencers, 4 brands, and 6 opportunities loaded.')`,
-      [creatorIds[0], creatorIds[1], adminId],
+      [
+        creatorIds[0],
+        creatorIds[1],
+        adminId,
+        `₹${REFERRAL_REWARD_RS} Referral Paid`,
+        `Your ₹${REFERRAL_REWARD_RS} referral reward for Priya Nair has been marked paid.`,
+      ],
     );
 
     await tx.query(

@@ -47,11 +47,10 @@ async function req<T = Record<string, any>>(
 }
 
 before(async () => {
-  process.env.RAZORPAY_WEBHOOK_SECRET = "test_wh_secret";
   db = await createDb({ dataDir: "memory://" });
   await runMigrations(db);
   await ensureSeedData(db);
-  const app = createApp(db);
+  const app = createApp(db, { razorpay: { webhookSecret: "test_wh_secret" } });
   await new Promise<void>((resolve) => {
     server = app.listen(0, "127.0.0.1", () => {
       const addr = server.address() as AddressInfo;
@@ -459,7 +458,10 @@ test("originValidation rejects unlisted origins on mutating requests in producti
 test("notFoundHandler and globalErrorHandler return consistent JSON errors", async () => {
   const notFoundRes = await req("/api/nonexistent-endpoint");
   assert.equal(notFoundRes.status, 404);
-  assert.match(notFoundRes.data.error, /Route not found: GET \/api\/nonexistent-endpoint/);
+  assert.match(
+    notFoundRes.data.error,
+    /Route not found: GET \/api\/nonexistent-endpoint/,
+  );
 
   const badJson = await fetch(`${baseUrl}/api/auth/login`, {
     method: "POST",
@@ -500,7 +502,11 @@ test("createGracefulShutdown drains idle connections, closes DB, is idempotent, 
   });
 
   await Promise.all([shutdown("SIGTERM", 0), shutdown("SIGINT", 0)]);
-  assert.deepEqual(events, ["server.close", "server.closeIdleConnections", "db.close"]);
+  assert.deepEqual(events, [
+    "server.close",
+    "server.closeIdleConnections",
+    "db.close",
+  ]);
   assert.deepEqual(exitCodes, [0]);
 
   // Timeout path forces connection closure and exits with code 1
@@ -542,7 +548,10 @@ test("logout and password reset revoke prior JWTs and hash reset tokens in DB", 
   const oldToken = reg.data.token as string;
 
   // Logout bumps token_version so oldToken is rejected
-  const out = await req("/api/auth/logout", { method: "POST", token: oldToken });
+  const out = await req("/api/auth/logout", {
+    method: "POST",
+    token: oldToken,
+  });
   assert.equal(out.status, 200);
 
   const staleMe = await req("/api/auth/me", { token: oldToken });
@@ -565,7 +574,7 @@ test("logout and password reset revoke prior JWTs and hash reset tokens in DB", 
   assert.ok(resetToken);
 
   const { rows: dbUser } = await db.query<{ reset_token: string }>(
-    "SELECT reset_token FROM users WHERE email = 'revoke.test@creator.in'"
+    "SELECT reset_token FROM users WHERE email = 'revoke.test@creator.in'",
   );
   assert.notEqual(dbUser[0].reset_token, resetToken);
 

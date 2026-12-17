@@ -1,5 +1,8 @@
 import { z } from "zod";
-import { optionalTrimmedString, trimmedString } from "../../common/http.ts";
+import {
+  optionalTrimmedString,
+  trimmedString,
+} from "../../common/validation.ts";
 import { OPPORTUNITY_STATUSES, PIPELINE_STAGES } from "../../config/index.ts";
 
 const influencerFiltersSchema = z.object({
@@ -80,9 +83,27 @@ const opportunityStatusSchema = z.object({
   status: z.enum(OPPORTUNITY_STATUSES, { error: "Invalid opportunity status" }),
 });
 
+const optionalPositiveIntFilter = z
+  .string()
+  .optional()
+  .transform((v) => v?.trim() ?? "")
+  .pipe(
+    z.union([
+      z.literal("").transform(() => null),
+      z
+        .string()
+        .regex(/^\d+$/, "Filter ID must be a positive integer")
+        .transform(Number)
+        .refine(
+          (n) => Number.isSafeInteger(n) && n > 0,
+          "Filter ID must be a positive integer",
+        ),
+    ]),
+  );
+
 const pipelineFiltersSchema = z.object({
-  brandId: optionalTrimmedString,
-  opportunityId: optionalTrimmedString,
+  brandId: optionalPositiveIntFilter,
+  opportunityId: optionalPositiveIntFilter,
   status: optionalTrimmedString,
 });
 

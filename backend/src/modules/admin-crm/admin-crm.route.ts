@@ -1,6 +1,5 @@
 import { Router, type RequestHandler } from "express";
-import { assertFound } from "../../common/errors.ts";
-import { parsePositiveInt } from "../../common/http.ts";
+import { parsePositiveInt } from "../../common/validation.ts";
 import { requireRole } from "../../middlewares/auth.ts";
 import type { DbClient } from "../../types/index.ts";
 import {
@@ -8,8 +7,12 @@ import {
   contactInfluencer,
   createBrand,
   createOpportunity,
+  deleteBrand,
+  deleteOpportunity,
   getPipeline,
+  listBrands,
   listInfluencers,
+  listOpportunities,
   setInfluencerStatus,
   setOpportunityStatus,
   updateApplication,
@@ -73,10 +76,7 @@ export function createAdminCrmRoutes(
   });
 
   router.get("/brands", async (_req, res) => {
-    const { rows } = await db.query(
-      "SELECT b.*, COUNT(o.id)::int AS opportunities_count FROM brands b LEFT JOIN opportunities o ON o.brand_id = b.id GROUP BY b.id ORDER BY b.created_at DESC",
-    );
-    res.json({ brands: rows });
+    res.json(await listBrands(db));
   });
 
   router.post("/brands", async (req, res) => {
@@ -93,28 +93,13 @@ export function createAdminCrmRoutes(
   });
 
   router.delete("/brands/:id", async (req, res) => {
-    const id = parsePositiveInt(req.params.id, "brand ID");
-    const { rows } = await db.query<{ id: number }>(
-      "DELETE FROM brands WHERE id = $1 RETURNING id",
-      [id],
+    res.json(
+      await deleteBrand(db, parsePositiveInt(req.params.id, "brand ID")),
     );
-    assertFound(rows[0], "Brand");
-    res.json({ ok: true });
   });
 
   router.get("/opportunities", async (_req, res) => {
-    const { rows } = await db.query(
-      `SELECT o.*, b.name AS brand_name,
-         (SELECT COUNT(*)::int FROM opportunity_views v WHERE v.opportunity_id = o.id) AS views_count,
-         (SELECT COUNT(*)::int FROM applications a WHERE a.opportunity_id = o.id AND a.decision = 'accepted') AS accepted_count,
-         (SELECT COUNT(*)::int FROM applications a WHERE a.opportunity_id = o.id AND a.decision = 'passed') AS passed_count,
-         (SELECT COUNT(*)::int FROM applications a WHERE a.opportunity_id = o.id AND a.stage = 'Shortlisted') AS shortlisted_count,
-         (SELECT COUNT(*)::int FROM applications a WHERE a.opportunity_id = o.id AND a.stage IN ('Accepted', 'In Progress')) AS selected_count,
-         (SELECT COUNT(*)::int FROM applications a WHERE a.opportunity_id = o.id AND a.stage = 'Completed') AS completed_count,
-         (SELECT COUNT(*)::int FROM applications a WHERE a.opportunity_id = o.id AND a.stage = 'Rejected / Cancelled') AS rejected_count
-       FROM opportunities o JOIN brands b ON b.id = o.brand_id ORDER BY o.created_at DESC`,
-    );
-    res.json({ opportunities: rows });
+    res.json(await listOpportunities(db));
   });
 
   router.post("/opportunities", async (req, res) => {
@@ -149,13 +134,12 @@ export function createAdminCrmRoutes(
   });
 
   router.delete("/opportunities/:id", async (req, res) => {
-    const id = parsePositiveInt(req.params.id, "opportunity ID");
-    const { rows } = await db.query<{ id: number }>(
-      "DELETE FROM opportunities WHERE id = $1 RETURNING id",
-      [id],
+    res.json(
+      await deleteOpportunity(
+        db,
+        parsePositiveInt(req.params.id, "opportunity ID"),
+      ),
     );
-    assertFound(rows[0], "Opportunity");
-    res.json({ ok: true });
   });
 
   router.get("/pipeline", async (req, res) => {

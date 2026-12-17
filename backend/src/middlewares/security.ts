@@ -38,7 +38,7 @@ export function buildCorsOptions(
     const allowed = new Set(allowedOrigins);
     origin = (reqOrigin, cb) => cb(null, !reqOrigin || allowed.has(reqOrigin));
   } else {
-    origin = nodeEnv === "production" ? false : true;
+    origin = nodeEnv !== "production";
   }
 
   return {

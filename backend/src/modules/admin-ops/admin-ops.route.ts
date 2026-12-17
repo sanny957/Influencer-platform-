@@ -1,12 +1,15 @@
 import { Router, type RequestHandler } from "express";
-import { parsePositiveInt } from "../../common/http.ts";
+import { markNotificationsRead } from "../../common/domain.ts";
+import { parsePositiveInt } from "../../common/validation.ts";
 import { requireRole } from "../../middlewares/auth.ts";
 import type { DbClient } from "../../types/index.ts";
 import {
   exportRevenueCsv,
   getAdminOverview,
+  getGamification,
   getReports,
   handleReferralAction,
+  listReferrals,
   updateGamification,
 } from "./admin-ops.service.ts";
 import {
@@ -27,11 +30,7 @@ export function createAdminOpsRoutes(
   });
 
   router.get("/gamification", async (_req, res) => {
-    const [{ rows: medals }, { rows: rules }] = await Promise.all([
-      db.query("SELECT * FROM medals ORDER BY rank_order ASC"),
-      db.query("SELECT * FROM points_rules ORDER BY rule_key ASC"),
-    ]);
-    res.json({ medals, rules });
+    res.json(await getGamification(db));
   });
 
   router.put("/gamification", async (req, res) => {
@@ -40,20 +39,7 @@ export function createAdminOpsRoutes(
   });
 
   router.get("/referrals", async (_req, res) => {
-    const { rows } = await db.query(
-      `SELECT r.id AS referral_id, r.referral_code, r.status AS referral_status, r.created_at,
-              ref_p.full_name AS referrer_name, ref_u.email AS referrer_email,
-              ed_p.full_name AS referred_name, ed_u.email AS referred_email,
-              rr.id AS reward_id, rr.amount_rs, rr.status AS reward_status, rr.payout_reference, rr.paid_at
-       FROM referrals r
-       JOIN users ref_u ON ref_u.id = r.referrer_user_id
-       JOIN influencer_profiles ref_p ON ref_p.user_id = r.referrer_user_id
-       JOIN users ed_u ON ed_u.id = r.referred_user_id
-       JOIN influencer_profiles ed_p ON ed_p.user_id = r.referred_user_id
-       LEFT JOIN referral_rewards rr ON rr.referral_id = r.id
-       ORDER BY r.created_at DESC`,
-    );
-    res.json({ referrals: rows });
+    res.json(await listReferrals(db));
   });
 
   router.patch("/referrals/rewards/:id", async (req, res) => {
@@ -87,10 +73,7 @@ export function createAdminOpsRoutes(
   });
 
   router.post("/notifications/read-all", async (req, res) => {
-    await db.query(
-      "UPDATE notifications SET is_read = TRUE WHERE user_id = $1",
-      [req.user!.id],
-    );
+    await markNotificationsRead(db, req.user!.id);
     res.json({ ok: true });
   });
 

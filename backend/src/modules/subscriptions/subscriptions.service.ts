@@ -9,7 +9,7 @@ import { HttpError, assertFound, badRequest } from "../../common/errors.ts";
 import {
   SUBSCRIPTION_DAYS,
   SUBSCRIPTION_PRICE_RS,
-  getRazorpayConfig,
+  type RazorpayConfig,
 } from "../../config/index.ts";
 import { timingSafeEqualStr } from "../../lib/crypto.ts";
 import type {
@@ -138,8 +138,11 @@ async function activateOrder(
   return { payment, subscription: subRows[0] };
 }
 
-export async function getSubscriptionStatus(db: DbClient, userId: number) {
-  const rzp = getRazorpayConfig();
+export async function getSubscriptionStatus(
+  db: DbClient,
+  userId: number,
+  rzp: RazorpayConfig,
+) {
   const [activeSubscription, { rows: payments }, { rows: latest }] =
     await Promise.all([
       getActiveSubscription(db, userId),
@@ -164,8 +167,11 @@ export async function getSubscriptionStatus(db: DbClient, userId: number) {
   };
 }
 
-export async function createSubscriptionOrder(db: DbClient, userId: number) {
-  const rzp = getRazorpayConfig();
+export async function createSubscriptionOrder(
+  db: DbClient,
+  userId: number,
+  rzp: RazorpayConfig,
+) {
   let orderId = `order_demo_${crypto.randomBytes(6).toString("hex")}`;
   if (!rzp.isDemo && rzp.keyId && rzp.keySecret) {
     const order = await createRazorpayOrder(
@@ -224,6 +230,7 @@ export async function verifySubscriptionPayment(
     signature?: string;
     rawPayload: string;
   },
+  rzp: RazorpayConfig,
 ) {
   const { rows } = await db.query<PaymentRow>(
     "SELECT * FROM payments WHERE order_id = $1 AND user_id = $2",
@@ -232,10 +239,10 @@ export async function verifySubscriptionPayment(
   const payment = assertFound(rows[0], "Payment order");
 
   if (!payment.is_simulated) {
-    const { keySecret } = getRazorpayConfig();
-    if (!keySecret) throw new HttpError(500, "Razorpay secret not configured");
+    if (!rzp.keySecret)
+      throw new HttpError(500, "Razorpay secret not configured");
     const expected = crypto
-      .createHmac("sha256", keySecret)
+      .createHmac("sha256", rzp.keySecret)
       .update(`${input.orderId}|${input.paymentId || ""}`)
       .digest("hex");
     if (
@@ -278,13 +285,13 @@ export async function handleRazorpayWebhook(
     signature: string;
     rawBody: string;
   },
+  rzp: RazorpayConfig,
 ) {
-  const { webhookSecret, isDemo } = getRazorpayConfig();
-  if (!isDemo && !webhookSecret)
+  if (!rzp.isDemo && !rzp.webhookSecret)
     throw new HttpError(500, "Razorpay webhook secret not configured");
-  if (webhookSecret) {
+  if (rzp.webhookSecret) {
     const expected = crypto
-      .createHmac("sha256", webhookSecret)
+      .createHmac("sha256", rzp.webhookSecret)
       .update(input.rawBody)
       .digest("hex");
     if (!input.signature || !timingSafeEqualStr(input.signature, expected)) {

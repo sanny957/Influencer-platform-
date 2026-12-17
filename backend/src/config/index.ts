@@ -34,6 +34,13 @@ export const PIPELINE_STAGES = [
 ] as const;
 export type PipelineStage = (typeof PIPELINE_STAGES)[number];
 
+export interface RazorpayConfig {
+  keyId: string | null;
+  keySecret: string | null;
+  webhookSecret: string | null;
+  isDemo: boolean;
+}
+
 const emptyToNull = (v: string | undefined) => {
   const trimmed = v?.trim();
   return trimmed ? trimmed : null;
@@ -85,16 +92,44 @@ function parseCorsOrigins(raw: string | undefined, nodeEnv: string): string[] {
   return items;
 }
 
-const razorpayEnvSchema = z
+const envSchema = z
   .object({
     NODE_ENV: z
       .enum(["development", "production", "test"])
       .default("development"),
+    PORT: z.coerce.number().int().min(1).max(65535).default(4000),
+    LOG_LEVEL: z
+      .enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"])
+      .optional(),
+    JWT_SECRET: z.string().trim().optional(),
+    DATABASE_URL: optionalTrimmed.refine(
+      (v) => !v || /^postgres(ql)?:\/\//i.test(v),
+      "DATABASE_URL must be a valid postgres:// or postgresql:// connection string",
+    ),
+    PGDATA_DIR: optionalTrimmed,
+    CORS_ORIGIN: z.string().optional(),
+    TRUST_PROXY: z.string().optional(),
     RAZORPAY_KEY_ID: optionalTrimmed,
     RAZORPAY_KEY_SECRET: optionalTrimmed,
     RAZORPAY_WEBHOOK_SECRET: optionalTrimmed,
+    SUBSCRIPTION_PRICE_RS: z.coerce
+      .number()
+      .int()
+      .refine(
+        (v) => v === SUBSCRIPTION_PRICE_RS,
+        `SUBSCRIPTION_PRICE_RS must remain ${SUBSCRIPTION_PRICE_RS} to match DB constraints`,
+      )
+      .default(SUBSCRIPTION_PRICE_RS),
+    REFERRAL_REWARD_RS: z.coerce
+      .number()
+      .int()
+      .refine(
+        (v) => v === REFERRAL_REWARD_RS,
+        `REFERRAL_REWARD_RS must remain ${REFERRAL_REWARD_RS} to match DB constraints`,
+      )
+      .default(REFERRAL_REWARD_RS),
   })
-  .superRefine((val, ctx) => {
+  .transform((val, ctx) => {
     if (Boolean(val.RAZORPAY_KEY_ID) !== Boolean(val.RAZORPAY_KEY_SECRET)) {
       ctx.addIssue({
         code: "custom",
@@ -115,56 +150,23 @@ const razorpayEnvSchema = z
           "RAZORPAY_WEBHOOK_SECRET is required in production when Razorpay is enabled",
       });
     }
-  });
-
-const envSchema = razorpayEnvSchema
-  .extend({
-    PORT: z.coerce.number().int().min(1).max(65535).default(4000),
-    LOG_LEVEL: z
-      .enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"])
-      .optional(),
-    JWT_SECRET: z.string().trim().optional(),
-    DATABASE_URL: optionalTrimmed.refine(
-      (v) => !v || /^postgres(ql)?:\/\//i.test(v),
-      "DATABASE_URL must be a valid postgres:// or postgresql:// connection string",
-    ),
-    PGDATA_DIR: optionalTrimmed,
-    CORS_ORIGIN: z.string().optional(),
-    TRUST_PROXY: z.string().optional(),
-    SUBSCRIPTION_PRICE_RS: z.coerce
-      .number()
-      .int()
-      .refine(
-        (v) => v === SUBSCRIPTION_PRICE_RS,
-        `SUBSCRIPTION_PRICE_RS must remain ${SUBSCRIPTION_PRICE_RS} to match DB constraints`,
-      )
-      .default(SUBSCRIPTION_PRICE_RS),
-    REFERRAL_REWARD_RS: z.coerce
-      .number()
-      .int()
-      .refine(
-        (v) => v === REFERRAL_REWARD_RS,
-        `REFERRAL_REWARD_RS must remain ${REFERRAL_REWARD_RS} to match DB constraints`,
-      )
-      .default(REFERRAL_REWARD_RS),
-  })
-  .superRefine((val, ctx) => {
-    if (val.NODE_ENV === "production") {
-      if (
-        !val.JWT_SECRET ||
+    if (
+      val.NODE_ENV === "production" &&
+      (!val.JWT_SECRET ||
         val.JWT_SECRET.length < 16 ||
-        val.JWT_SECRET === "change-this-in-production-to-a-long-random-secret"
-      ) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["JWT_SECRET"],
-          message:
-            "JWT_SECRET must be at least 16 characters and not the example placeholder in production",
-        });
-      }
+        val.JWT_SECRET === "change-this-in-production-to-a-long-random-secret")
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["JWT_SECRET"],
+        message:
+          "JWT_SECRET must be at least 16 characters and not the example placeholder in production",
+      });
     }
+
+    let corsOrigins: string[] = [];
     try {
-      parseCorsOrigins(val.CORS_ORIGIN, val.NODE_ENV);
+      corsOrigins = parseCorsOrigins(val.CORS_ORIGIN, val.NODE_ENV);
     } catch (err) {
       ctx.addIssue({
         code: "custom",
@@ -172,8 +174,10 @@ const envSchema = razorpayEnvSchema
         message: err instanceof Error ? err.message : "Invalid CORS_ORIGIN",
       });
     }
+
+    let trustProxy: boolean | number | string = false;
     try {
-      parseTrustProxy(val.TRUST_PROXY);
+      trustProxy = parseTrustProxy(val.TRUST_PROXY);
     } catch (err) {
       ctx.addIssue({
         code: "custom",
@@ -181,14 +185,21 @@ const envSchema = razorpayEnvSchema
         message: err instanceof Error ? err.message : "Invalid TRUST_PROXY",
       });
     }
-  })
-  .transform((val) => ({
-    ...val,
-    LOG_LEVEL: val.LOG_LEVEL ?? (val.NODE_ENV === "test" ? "silent" : "info"),
-    JWT_SECRET: val.JWT_SECRET || "dev-influencer-platform-secret-change-me",
-    CORS_ORIGINS: parseCorsOrigins(val.CORS_ORIGIN, val.NODE_ENV),
-    TRUST_PROXY: parseTrustProxy(val.TRUST_PROXY),
-  }));
+
+    return {
+      ...val,
+      LOG_LEVEL: val.LOG_LEVEL ?? (val.NODE_ENV === "test" ? "silent" : "info"),
+      JWT_SECRET: val.JWT_SECRET || "dev-influencer-platform-secret-change-me",
+      CORS_ORIGINS: corsOrigins,
+      TRUST_PROXY: trustProxy,
+      RAZORPAY: {
+        keyId: val.RAZORPAY_KEY_ID,
+        keySecret: val.RAZORPAY_KEY_SECRET,
+        webhookSecret: val.RAZORPAY_WEBHOOK_SECRET,
+        isDemo: !(val.RAZORPAY_KEY_ID && val.RAZORPAY_KEY_SECRET),
+      } satisfies RazorpayConfig,
+    };
+  });
 
 export type EnvConfig = z.infer<typeof envSchema>;
 
@@ -205,16 +216,3 @@ export function parseEnv(raw: NodeJS.ProcessEnv = process.env): EnvConfig {
 
 // Fail fast on startup when configuration is invalid.
 export const env = parseEnv();
-export const PORT = env.PORT;
-
-export const getJwtSecret = (): string => env.JWT_SECRET;
-
-export function getRazorpayConfig(raw: NodeJS.ProcessEnv = process.env) {
-  const parsed = razorpayEnvSchema.parse(raw);
-  return {
-    keyId: parsed.RAZORPAY_KEY_ID,
-    keySecret: parsed.RAZORPAY_KEY_SECRET,
-    webhookSecret: parsed.RAZORPAY_WEBHOOK_SECRET,
-    isDemo: !(parsed.RAZORPAY_KEY_ID && parsed.RAZORPAY_KEY_SECRET),
-  };
-}

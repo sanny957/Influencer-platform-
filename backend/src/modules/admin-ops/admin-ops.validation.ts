@@ -3,7 +3,7 @@ import {
   isoDateSchema,
   optionalTrimmedString,
   trimmedString,
-} from "../../common/http.ts";
+} from "../../common/validation.ts";
 import { MEDAL_CODES } from "../../config/index.ts";
 
 const gamificationUpdateSchema = z.object({

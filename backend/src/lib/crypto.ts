@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { TOKEN_TTL_SECONDS, getJwtSecret } from "../config/index.ts";
+import { TOKEN_TTL_SECONDS, env } from "../config/index.ts";
 import type { UserRole } from "../types/index.ts";
 
 export interface TokenClaims {
@@ -50,7 +50,7 @@ export function signToken(
     }),
   );
   const sig = crypto
-    .createHmac("sha256", getJwtSecret())
+    .createHmac("sha256", env.JWT_SECRET)
     .update(`${header}.${body}`)
     .digest("base64url");
   return `${header}.${body}.${sig}`;
@@ -61,7 +61,7 @@ export function verifyToken(token: string): TokenClaims | null {
   if (parts.length !== 3) return null;
   const [header, body, sig] = parts;
   const expected = crypto
-    .createHmac("sha256", getJwtSecret())
+    .createHmac("sha256", env.JWT_SECRET)
     .update(`${header}.${body}`)
     .digest("base64url");
   if (!timingSafeEqualStr(sig, expected)) return null;

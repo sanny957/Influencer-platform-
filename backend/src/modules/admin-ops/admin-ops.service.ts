@@ -109,6 +109,31 @@ export async function getAdminOverview(db: DbClient, adminUserId: number) {
   };
 }
 
+export async function getGamification(db: DbClient) {
+  const [{ rows: medals }, { rows: rules }] = await Promise.all([
+    db.query("SELECT * FROM medals ORDER BY rank_order ASC"),
+    db.query("SELECT * FROM points_rules ORDER BY rule_key ASC"),
+  ]);
+  return { medals, rules };
+}
+
+export async function listReferrals(db: DbClient) {
+  const { rows } = await db.query(
+    `SELECT r.id AS referral_id, r.referral_code, r.status AS referral_status, r.created_at,
+            ref_p.full_name AS referrer_name, ref_u.email AS referrer_email,
+            ed_p.full_name AS referred_name, ed_u.email AS referred_email,
+            rr.id AS reward_id, rr.amount_rs, rr.status AS reward_status, rr.payout_reference, rr.paid_at
+     FROM referrals r
+     JOIN users ref_u ON ref_u.id = r.referrer_user_id
+     JOIN influencer_profiles ref_p ON ref_p.user_id = r.referrer_user_id
+     JOIN users ed_u ON ed_u.id = r.referred_user_id
+     JOIN influencer_profiles ed_p ON ed_p.user_id = r.referred_user_id
+     LEFT JOIN referral_rewards rr ON rr.referral_id = r.id
+     ORDER BY r.created_at DESC`,
+  );
+  return { referrals: rows };
+}
+
 export async function updateGamification(
   db: DbClient,
   adminId: number,

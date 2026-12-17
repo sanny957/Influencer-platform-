@@ -1,5 +1,8 @@
 import { z } from "zod";
-import { optionalTrimmedString, trimmedString } from "../../common/http.ts";
+import {
+  optionalTrimmedString,
+  trimmedString,
+} from "../../common/validation.ts";
 
 const registerSchema = z.object({
   fullName: trimmedString("Full name"),

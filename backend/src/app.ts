@@ -2,11 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express, { type Express } from "express";
-import { sendSuccess } from "./common/response.ts";
 import {
   REFERRAL_REWARD_RS,
   SUBSCRIPTION_PRICE_RS,
   env,
+  type RazorpayConfig,
 } from "./config/index.ts";
 import { makeAuthMiddleware } from "./middlewares/auth.ts";
 import { globalErrorHandler } from "./middlewares/error.ts";
@@ -27,8 +27,25 @@ import type { DbClient } from "./types/index.ts";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST_DIR = path.resolve(__dirname, "../../frontend/dist");
 
-export function createApp(db: DbClient): Express {
+export interface CreateAppOptions {
+  razorpay?: Partial<RazorpayConfig>;
+}
+
+export function createApp(
+  db: DbClient,
+  options: CreateAppOptions = {},
+): Express {
   const app = express();
+  const razorpay: RazorpayConfig = {
+    ...env.RAZORPAY,
+    ...options.razorpay,
+    isDemo:
+      options.razorpay?.isDemo ??
+      !(
+        (options.razorpay?.keyId ?? env.RAZORPAY.keyId) &&
+        (options.razorpay?.keySecret ?? env.RAZORPAY.keySecret)
+      ),
+  };
 
   app.disable("x-powered-by");
   app.set("trust proxy", env.TRUST_PROXY);
@@ -59,7 +76,7 @@ export function createApp(db: DbClient): Express {
         "SELECT COUNT(*)::int AS cnt FROM brands WHERE status = 'active'",
       ),
     ]);
-    sendSuccess(res, {
+    res.json({
       publishedOpportunities: opp[0].cnt,
       registeredInfluencers: inf[0].cnt,
       activeBrands: br[0].cnt,
@@ -69,12 +86,15 @@ export function createApp(db: DbClient): Express {
   });
 
   app.get("/api/health", (_req, res) =>
-    sendSuccess(res, { ok: true, dbMode: db.mode }),
+    res.json({ ok: true, dbMode: db.mode }),
   );
 
   const requireAuth = makeAuthMiddleware(db);
   app.use("/api/auth", createAuthRoutes(db, requireAuth));
-  app.use("/api/subscriptions", createSubscriptionsRoutes(db, requireAuth));
+  app.use(
+    "/api/subscriptions",
+    createSubscriptionsRoutes(db, requireAuth, razorpay),
+  );
   app.use("/api/influencer", createInfluencerRoutes(db, requireAuth));
   app.use("/api/admin", createAdminCrmRoutes(db, requireAuth));
   app.use("/api/admin", createAdminOpsRoutes(db, requireAuth));

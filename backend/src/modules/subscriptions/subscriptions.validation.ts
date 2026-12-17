@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { trimmedString } from "../../common/http.ts";
+import { trimmedString } from "../../common/validation.ts";
 
 const verifyPaymentSchema = z.object({
   orderId: trimmedString("orderId"),

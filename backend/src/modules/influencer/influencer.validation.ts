@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { parsePositiveInt } from "../../common/http.ts";
+import { parsePositiveInt } from "../../common/validation.ts";
 
 export type OpportunityDecision = "accepted" | "passed";
 

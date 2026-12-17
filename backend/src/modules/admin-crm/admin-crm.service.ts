@@ -32,17 +32,9 @@ export async function listInfluencers(
     minFollowers: number;
   },
 ) {
-  const [{ rows }, { rows: notes }, { rows: applications }] = await Promise.all(
-    [
-      db.query<{
-        full_name: string;
-        email: string;
-        phone: string;
-        niche: string;
-        city: string;
-        total_followers: number;
-        [key: string]: unknown;
-      }>(
+  const [{ rows: influencers }, { rows: notes }, { rows: applications }] =
+    await Promise.all([
+      db.query(
         `SELECT u.id, u.email, u.status, u.created_at,
               ip.full_name, ip.phone, ip.instagram_username, ip.youtube_channel, ip.other_socials,
               ip.total_followers, ip.niche, ip.city, ip.portfolio_url, ip.referral_code,
@@ -53,7 +45,13 @@ export async function listInfluencers(
        FROM users u
        JOIN influencer_profiles ip ON ip.user_id = u.id
        LEFT JOIN scorecards sc ON sc.user_id = u.id
-       WHERE u.role = 'influencer' ORDER BY u.created_at DESC`,
+       WHERE u.role = 'influencer'
+         AND ($1 = '' OR LOWER(ip.full_name || ' ' || u.email || ' ' || ip.phone) LIKE '%' || $1 || '%')
+         AND ($2 = '' OR LOWER(ip.niche) LIKE '%' || $2 || '%')
+         AND ($3 = '' OR LOWER(ip.city) LIKE '%' || $3 || '%')
+         AND ($4 = 0 OR ip.total_followers >= $4)
+       ORDER BY u.created_at DESC`,
+        [filters.search, filters.niche, filters.city, filters.minFollowers],
       ),
       db.query(
         "SELECT n.*, ap.full_name AS admin_name FROM admin_notes n LEFT JOIN admin_profiles ap ON ap.user_id = n.admin_user_id ORDER BY n.created_at DESC",
@@ -61,25 +59,7 @@ export async function listInfluencers(
       db.query(
         "SELECT a.*, o.title AS opportunity_title, b.name AS brand_name FROM applications a JOIN opportunities o ON o.id = a.opportunity_id JOIN brands b ON b.id = o.brand_id ORDER BY a.updated_at DESC",
       ),
-    ],
-  );
-
-  const influencers = rows.filter((r) => {
-    if (
-      filters.search &&
-      !`${r.full_name} ${r.email} ${r.phone}`
-        .toLowerCase()
-        .includes(filters.search)
-    )
-      return false;
-    if (filters.niche && !r.niche.toLowerCase().includes(filters.niche))
-      return false;
-    if (filters.city && !r.city.toLowerCase().includes(filters.city))
-      return false;
-    if (filters.minFollowers > 0 && r.total_followers < filters.minFollowers)
-      return false;
-    return true;
-  });
+    ]);
 
   return { influencers, notes, applications };
 }
@@ -131,6 +111,13 @@ export async function contactInfluencer(
   return { ok: true };
 }
 
+export async function listBrands(db: DbClient) {
+  const { rows } = await db.query(
+    "SELECT b.*, COUNT(o.id)::int AS opportunities_count FROM brands b LEFT JOIN opportunities o ON o.brand_id = b.id GROUP BY b.id ORDER BY b.created_at DESC",
+  );
+  return { brands: rows };
+}
+
 export async function createBrand(
   db: DbClient,
   adminId: number,
@@ -173,6 +160,30 @@ export async function updateBrand(db: DbClient, id: number, p: BrandPayload) {
     ],
   );
   return { brand: assertFound(rows[0], "Brand") };
+}
+
+export async function deleteBrand(db: DbClient, id: number) {
+  const { rows } = await db.query<{ id: number }>(
+    "DELETE FROM brands WHERE id = $1 RETURNING id",
+    [id],
+  );
+  assertFound(rows[0], "Brand");
+  return { ok: true };
+}
+
+export async function listOpportunities(db: DbClient) {
+  const { rows } = await db.query(
+    `SELECT o.*, b.name AS brand_name,
+       (SELECT COUNT(*)::int FROM opportunity_views v WHERE v.opportunity_id = o.id) AS views_count,
+       (SELECT COUNT(*)::int FROM applications a WHERE a.opportunity_id = o.id AND a.decision = 'accepted') AS accepted_count,
+       (SELECT COUNT(*)::int FROM applications a WHERE a.opportunity_id = o.id AND a.decision = 'passed') AS passed_count,
+       (SELECT COUNT(*)::int FROM applications a WHERE a.opportunity_id = o.id AND a.stage = 'Shortlisted') AS shortlisted_count,
+       (SELECT COUNT(*)::int FROM applications a WHERE a.opportunity_id = o.id AND a.stage IN ('Accepted', 'In Progress')) AS selected_count,
+       (SELECT COUNT(*)::int FROM applications a WHERE a.opportunity_id = o.id AND a.stage = 'Completed') AS completed_count,
+       (SELECT COUNT(*)::int FROM applications a WHERE a.opportunity_id = o.id AND a.stage = 'Rejected / Cancelled') AS rejected_count
+     FROM opportunities o JOIN brands b ON b.id = o.brand_id ORDER BY o.created_at DESC`,
+  );
+  return { opportunities: rows };
 }
 
 export async function createOpportunity(
@@ -316,18 +327,27 @@ export async function setOpportunityStatus(
   return { opportunity };
 }
 
+export async function deleteOpportunity(db: DbClient, id: number) {
+  const { rows } = await db.query<{ id: number }>(
+    "DELETE FROM opportunities WHERE id = $1 RETURNING id",
+    [id],
+  );
+  assertFound(rows[0], "Opportunity");
+  return { ok: true };
+}
+
 export async function getPipeline(
   db: DbClient,
-  filters: { brandId: string; opportunityId: string; status: string },
+  filters: {
+    brandId: number | null;
+    opportunityId: number | null;
+    status: string;
+  },
 ) {
-  const [{ rows: apps }, { rows: opportunityCards }] = await Promise.all([
-    db.query<{
-      brand_id: number;
-      opportunity_id: number;
-      stage: string;
-      [key: string]: unknown;
-    }>(
-      `SELECT a.*, o.title AS opportunity_title, o.brand_id, o.deadline, o.compensation,
+  const [{ rows: applications }, { rows: opportunityCards }] =
+    await Promise.all([
+      db.query(
+        `SELECT a.*, o.title AS opportunity_title, o.brand_id, o.deadline, o.compensation,
               b.name AS brand_name,
               ip.full_name AS influencer_name, ip.instagram_username, ip.total_followers, ip.niche, u.email AS influencer_email,
               sc.current_medal_code, sc.total_points,
@@ -339,23 +359,18 @@ export async function getPipeline(
        JOIN influencer_profiles ip ON ip.user_id = a.influencer_user_id
        LEFT JOIN scorecards sc ON sc.user_id = a.influencer_user_id
        LEFT JOIN campaign_feedback cf ON cf.application_id = a.id
-       WHERE a.decision = 'accepted' ORDER BY a.updated_at DESC`,
-    ),
-    db.query(
-      "SELECT o.id, o.title, o.pipeline_stage, o.status, o.brand_id, b.name AS brand_name, o.created_at FROM opportunities o JOIN brands b ON b.id = o.brand_id",
-    ),
-  ]);
+       WHERE a.decision = 'accepted'
+         AND ($1::int IS NULL OR o.brand_id = $1)
+         AND ($2::int IS NULL OR a.opportunity_id = $2)
+         AND ($3 = '' OR a.stage = $3)
+       ORDER BY a.updated_at DESC`,
+        [filters.brandId, filters.opportunityId, filters.status],
+      ),
+      db.query(
+        "SELECT o.id, o.title, o.pipeline_stage, o.status, o.brand_id, b.name AS brand_name, o.created_at FROM opportunities o JOIN brands b ON b.id = o.brand_id",
+      ),
+    ]);
 
-  const applications = apps.filter((a) => {
-    if (filters.brandId && String(a.brand_id) !== filters.brandId) return false;
-    if (
-      filters.opportunityId &&
-      String(a.opportunity_id) !== filters.opportunityId
-    )
-      return false;
-    if (filters.status && a.stage !== filters.status) return false;
-    return true;
-  });
   return { stages: PIPELINE_STAGES, applications, opportunityCards };
 }
 
