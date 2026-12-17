@@ -3,10 +3,12 @@ import crypto from "node:crypto";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
+import express from "express";
 import { createApp } from "../src/app.ts";
 import { parseEnv } from "../src/config/index.ts";
 import { createDb, runMigrations } from "../src/lib/db.ts";
 import { createGracefulShutdown } from "../src/lib/shutdown.ts";
+import { globalErrorHandler } from "../src/middlewares/error.ts";
 import { createOriginValidationMiddleware } from "../src/middlewares/security.ts";
 import { ensureSeedData } from "../src/seed.ts";
 import type { DbClient } from "../src/types/index.ts";
@@ -14,6 +16,7 @@ import type { DbClient } from "../src/types/index.ts";
 let db: DbClient;
 let server: Server;
 let baseUrl: string;
+let actorSeq = 0;
 
 interface ReqOptions {
   method?: string;
@@ -22,19 +25,20 @@ interface ReqOptions {
   headers?: Record<string, string>;
 }
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- test helper parses arbitrary JSON endpoints
 async function req<T = Record<string, any>>(
   path: string,
   { method = "GET", body, token, headers = {} }: ReqOptions = {},
+  origin = baseUrl,
 ) {
-  const res = await fetch(`${baseUrl}${path}`, {
+  const res = await fetch(`${origin}${path}`, {
     method,
     headers: {
-      ...(body ? { "Content-Type": "application/json" } : {}),
+      ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...headers,
     },
-    body: body ? JSON.stringify(body) : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   const text = await res.text();
   let json: T | string | null = null;
@@ -44,6 +48,91 @@ async function req<T = Record<string, any>>(
     json = text;
   }
   return { status: res.status, data: json as T, raw: text };
+}
+
+async function registerInfluencer(
+  overrides: Partial<{
+    fullName: string;
+    email: string;
+    phone: string;
+    password: string;
+    totalFollowers: number;
+    niche: string;
+    city: string;
+    referralCode: string;
+  }> = {},
+) {
+  actorSeq += 1;
+  const email = overrides.email ?? `creator.${actorSeq}@test.in`;
+  const res = await req("/api/auth/register", {
+    method: "POST",
+    body: {
+      fullName: overrides.fullName ?? `Creator ${actorSeq}`,
+      email,
+      phone: overrides.phone ?? `99999${String(actorSeq).padStart(5, "0")}`,
+      password: overrides.password ?? "Password123",
+      totalFollowers: overrides.totalFollowers ?? 25000,
+      niche: overrides.niche ?? "Tech & Gadgets",
+      city: overrides.city ?? "Delhi",
+      ...(overrides.referralCode
+        ? { referralCode: overrides.referralCode }
+        : {}),
+    },
+  });
+  assert.equal(res.status, 201);
+  return {
+    id: res.data.user.id as number,
+    email,
+    token: res.data.token as string,
+    referralCode: res.data.user.referralCode as string,
+  };
+}
+
+async function loginAdmin() {
+  const res = await req("/api/auth/login", {
+    method: "POST",
+    body: {
+      email: "admin@influencerhub.in",
+      password: "Admin@123",
+      role: "admin",
+    },
+  });
+  assert.equal(res.status, 200);
+  return res.data.token as string;
+}
+
+async function subscribeViaWebhook(token: string, paymentId: string) {
+  const order = await req("/api/subscriptions/create-order", {
+    method: "POST",
+    token,
+  });
+  assert.equal(order.status, 201);
+  assert.equal(order.data.amountRs, 99);
+
+  const payload = {
+    event: "payment.captured",
+    payload: {
+      payment: { entity: { id: paymentId, order_id: order.data.orderId } },
+    },
+  };
+  const signature = crypto
+    .createHmac("sha256", "test_wh_secret")
+    .update(JSON.stringify(payload))
+    .digest("hex");
+
+  const whRes = await req("/api/subscriptions/webhook", {
+    method: "POST",
+    body: payload,
+    headers: { "x-razorpay-signature": signature },
+  });
+  assert.equal(whRes.status, 200);
+  assert.equal(whRes.data.webhookVerified, true);
+  return {
+    orderId: order.data.orderId as string,
+    payload,
+    signature,
+    subscriptionId: whRes.data.subscriptionId as number,
+  };
 }
 
 before(async () => {
@@ -65,114 +154,147 @@ after(async () => {
   await db?.close();
 });
 
-test("enforces ₹99 gate, Razorpay webhook verification, gamification, referrals, and admin RBAC", async () => {
-  // 1. Register referrer & referred influencer (free)
-  const reg1 = await req("/api/auth/register", {
-    method: "POST",
-    body: {
-      fullName: "Neha Test",
-      email: "neha.test@creator.in",
-      phone: "9999900001",
-      password: "Password123",
-      totalFollowers: 25000,
-      niche: "Tech & Gadgets",
-      city: "Delhi",
-    },
-  });
-  assert.equal(reg1.status, 201);
-  const referrerCode = reg1.data.user.referralCode as string;
-  const referrerToken = reg1.data.token as string;
+test("authentication, RBAC, token revocation, and password reset invariants", async () => {
+  const unauth = await req("/api/auth/me");
+  assert.equal(unauth.status, 401);
 
-  const reg2 = await req("/api/auth/register", {
+  const tampered = await req("/api/auth/me", { token: "invalid.jwt.token" });
+  assert.equal(tampered.status, 401);
+
+  const user = await registerInfluencer();
+
+  const dupEmail = await req("/api/auth/register", {
     method: "POST",
     body: {
-      fullName: "Karan Test",
-      email: "karan.test@creator.in",
-      phone: "9999900002",
+      fullName: "Duplicate User",
+      email: user.email,
+      phone: "9888800001",
       password: "Password123",
-      totalFollowers: 30000,
-      niche: "Tech & Gadgets",
+      niche: "Tech",
       city: "Mumbai",
-      referralCode: referrerCode,
     },
   });
-  assert.equal(reg2.status, 201);
-  const karanToken = reg2.data.token as string;
-  const karanUserId = reg2.data.user.id as number;
+  assert.equal(dupEmail.status, 409);
 
-  // 2. Influencer cannot access admin endpoints
-  const forbidden = await req("/api/admin/overview", { token: karanToken });
-  assert.equal(forbidden.status, 403);
-
-  // 3. Free user sees blurred cards with zero brand/compensation leak and cannot accept
-  const lockedOpps = await req("/api/influencer/opportunities", {
-    token: karanToken,
+  const wrongPass = await req("/api/auth/login", {
+    method: "POST",
+    body: { email: user.email, password: "WrongPassword1" },
   });
-  assert.equal(lockedOpps.status, 200);
-  assert.equal(lockedOpps.data.isSubscribed, false);
-  assert.ok(lockedOpps.data.totalAvailable >= 5);
-  const sampleLocked = lockedOpps.data.opportunities[0];
-  assert.equal(sampleLocked.locked, true);
-  assert.equal(sampleLocked.brand_name, undefined);
-  assert.equal(sampleLocked.compensation, undefined);
-  assert.equal(sampleLocked.description, undefined);
+  assert.equal(wrongPass.status, 401);
+
+  const forbiddenAdmin = await req("/api/admin/overview", {
+    token: user.token,
+  });
+  assert.equal(forbiddenAdmin.status, 403);
+
+  // Logout bumps token_version so prior JWT is rejected
+  const out = await req("/api/auth/logout", {
+    method: "POST",
+    token: user.token,
+  });
+  assert.equal(out.status, 200);
+  const staleMe = await req("/api/auth/me", { token: user.token });
+  assert.equal(staleMe.status, 401);
+
+  // Unknown email on forgot-password does not leak resetToken
+  const unknownForgot = await req("/api/auth/forgot-password", {
+    method: "POST",
+    body: { email: "nobody@nowhere.in" },
+  });
+  assert.equal(unknownForgot.status, 200);
+  assert.equal(unknownForgot.data.resetToken, undefined);
+
+  // Reset flow hashes token in DB, consumes it once, and revokes active JWTs
+  const login = await req("/api/auth/login", {
+    method: "POST",
+    body: { email: user.email, password: "Password123" },
+  });
+  assert.equal(login.status, 200);
+  const activeToken = login.data.token as string;
+
+  const forgot = await req("/api/auth/forgot-password", {
+    method: "POST",
+    body: { email: user.email },
+  });
+  assert.equal(forgot.status, 200);
+  const resetToken = forgot.data.resetToken as string;
+  assert.ok(resetToken);
+
+  const { rows: dbUser } = await db.query<{ reset_token: string }>(
+    "SELECT reset_token FROM users WHERE id = $1",
+    [user.id],
+  );
+  assert.notEqual(dbUser[0].reset_token, resetToken);
+
+  const resetRes = await req("/api/auth/reset-password", {
+    method: "POST",
+    body: { token: resetToken, newPassword: "NewPassword123" },
+  });
+  assert.equal(resetRes.status, 200);
+
+  const replayReset = await req("/api/auth/reset-password", {
+    method: "POST",
+    body: { token: resetToken, newPassword: "AnotherPassword123" },
+  });
+  assert.equal(replayReset.status, 400);
+
+  const revokedAfterReset = await req("/api/auth/me", { token: activeToken });
+  assert.equal(revokedAfterReset.status, 401);
+});
+
+test("₹99 subscription gate, Razorpay webhook verification, idempotency, and opportunity responses", async () => {
+  const creator = await registerInfluencer();
+
+  // Unsubscribed creator sees locked cards without brand/compensation leak and cannot accept
+  const locked = await req("/api/influencer/opportunities", {
+    token: creator.token,
+  });
+  assert.equal(locked.status, 200);
+  assert.equal(locked.data.isSubscribed, false);
+  assert.ok(locked.data.totalAvailable >= 5);
+  const sample = locked.data.opportunities[0];
+  assert.equal(sample.locked, true);
+  assert.equal(sample.brand_name, undefined);
+  assert.equal(sample.compensation, undefined);
+  assert.equal(sample.description, undefined);
 
   const blockedAccept = await req(
-    `/api/influencer/opportunities/${sampleLocked.id}/respond`,
+    `/api/influencer/opportunities/${sample.id}/respond`,
     {
       method: "POST",
-      token: karanToken,
+      token: creator.token,
       body: { decision: "accepted" },
     },
   );
   assert.equal(blockedAccept.status, 402);
 
-  // 4. Create ₹99 order, reject bad webhook signature, then activate via signed webhook (idempotently)
-  const order = await req("/api/subscriptions/create-order", {
-    method: "POST",
-    token: karanToken,
-  });
-  assert.equal(order.status, 201);
-  assert.equal(order.data.amountRs, 99);
-
-  const whPayload = {
-    event: "payment.captured",
-    payload: {
-      payment: { entity: { id: "pay_wh_123", order_id: order.data.orderId } },
-    },
-  };
+  // Bad webhook signature is rejected before activation
   const badWh = await req("/api/subscriptions/webhook", {
     method: "POST",
-    body: whPayload,
+    body: {
+      event: "payment.captured",
+      payload: { payment: { entity: { id: "pay_bad", order_id: "ord_bad" } } },
+    },
     headers: { "x-razorpay-signature": "invalid_sig" },
   });
   assert.equal(badWh.status, 400);
 
-  const whRaw = JSON.stringify(whPayload);
-  const whSig = crypto
-    .createHmac("sha256", "test_wh_secret")
-    .update(whRaw)
-    .digest("hex");
-  const whRes = await req("/api/subscriptions/webhook", {
-    method: "POST",
-    body: whPayload,
-    headers: { "x-razorpay-signature": whSig },
-  });
-  assert.equal(whRes.status, 200);
-  assert.equal(whRes.data.webhookVerified, true);
-
-  // Replaying the same webhook must be idempotent
+  // Valid signed webhook activates subscription and replays idempotently
+  const { payload, signature, subscriptionId } = await subscribeViaWebhook(
+    creator.token,
+    "pay_wh_gate_1",
+  );
   const whReplay = await req("/api/subscriptions/webhook", {
     method: "POST",
-    body: whPayload,
-    headers: { "x-razorpay-signature": whSig },
+    body: payload,
+    headers: { "x-razorpay-signature": signature },
   });
   assert.equal(whReplay.status, 200);
-  assert.equal(whReplay.data.subscriptionId, whRes.data.subscriptionId);
+  assert.equal(whReplay.data.subscriptionId, subscriptionId);
 
-  // 5. Unlocked opportunities now visible and can be accepted / passed once
+  // Subscribed creator sees full details and can respond once per opportunity
   const unlocked = await req("/api/influencer/opportunities", {
-    token: karanToken,
+    token: creator.token,
   });
   assert.equal(unlocked.data.isSubscribed, true);
   assert.ok(unlocked.data.opportunities[0].brand_name);
@@ -183,46 +305,81 @@ test("enforces ₹99 gate, Razorpay webhook verification, gamification, referral
 
   const acceptRes = await req(`/api/influencer/opportunities/${opp1}/respond`, {
     method: "POST",
-    token: karanToken,
+    token: creator.token,
     body: { decision: "accepted" },
   });
   assert.equal(acceptRes.status, 201);
-  const appId = acceptRes.data.application.id as number;
 
   const dupRes = await req(`/api/influencer/opportunities/${opp1}/respond`, {
     method: "POST",
-    token: karanToken,
+    token: creator.token,
     body: { decision: "accepted" },
   });
   assert.equal(dupRes.status, 409);
 
   const passRes = await req(`/api/influencer/opportunities/${opp2}/respond`, {
     method: "POST",
-    token: karanToken,
+    token: creator.token,
     body: { decision: "passed" },
   });
   assert.equal(passRes.status, 201);
+});
 
-  // 6. Referrer sees qualifying ₹100 pending reward
+test("end-to-end referral reward, campaign completion points, CSV export, and suspension isolation", async () => {
+  const referrer = await registerInfluencer();
+  const referred = await registerInfluencer({
+    referralCode: referrer.referralCode,
+  });
+  const outsider = await registerInfluencer();
+
+  await subscribeViaWebhook(referred.token, `pay_wh_e2e_${referred.id}`);
+
+  // Referrer sees qualifying ₹100 pending reward once referred user subscribes
   const refStatus = await req("/api/influencer/referrals", {
-    token: referrerToken,
+    token: referrer.token,
   });
   assert.equal(refStatus.status, 200);
   assert.equal(refStatus.data.summary.successfulReferrals, 1);
   assert.equal(refStatus.data.summary.pendingRewardsRs, 100);
 
-  // 7. Admin logs in, completes application (+50 +15 +20 = 90 total pts), approves & pays ₹100 referral, exports CSV
-  const adminLogin = await req("/api/auth/login", {
-    method: "POST",
-    body: {
-      email: "admin@influencerhub.in",
-      password: "Admin@123",
-      role: "admin",
-    },
+  const opps = await req("/api/influencer/opportunities", {
+    token: referred.token,
   });
-  assert.equal(adminLogin.status, 200);
-  const adminToken = adminLogin.data.token as string;
+  const oppId = opps.data.opportunities[0].id as number;
+  const acceptRes = await req(
+    `/api/influencer/opportunities/${oppId}/respond`,
+    {
+      method: "POST",
+      token: referred.token,
+      body: { decision: "accepted" },
+    },
+  );
+  assert.equal(acceptRes.status, 201);
+  const appId = acceptRes.data.application.id as number;
 
+  // Creator can request completion on own application, but outsider cannot hijack it
+  const outsiderReq = await req(
+    `/api/influencer/applications/${appId}/request-completion`,
+    {
+      method: "POST",
+      token: outsider.token,
+      body: { note: "Trying to hijack" },
+    },
+  );
+  assert.equal(outsiderReq.status, 404);
+
+  const completionReq = await req(
+    `/api/influencer/applications/${appId}/request-completion`,
+    {
+      method: "POST",
+      token: referred.token,
+      body: { note: "Reel uploaded and live" },
+    },
+  );
+  assert.equal(completionReq.status, 200);
+
+  // Admin completes application (+50 +15 +20 = 90 total pts), pays referral, and exports CSV
+  const adminToken = await loginAdmin();
   const completeRes = await req(`/api/admin/applications/${appId}`, {
     method: "PATCH",
     token: adminToken,
@@ -236,25 +393,25 @@ test("enforces ₹99 gate, Razorpay webhook verification, gamification, referral
   });
   assert.equal(completeRes.status, 200);
 
-  const karanDash = await req("/api/influencer/dashboard", {
-    token: karanToken,
+  const dash = await req("/api/influencer/dashboard", {
+    token: referred.token,
   });
-  assert.equal(karanDash.data.kpis.currentPoints, 90); // 5 + 50 + 15 + 20
-  assert.equal(karanDash.data.kpis.completedCampaigns, 1);
+  assert.equal(dash.data.kpis.currentPoints, 90);
+  assert.equal(dash.data.kpis.completedCampaigns, 1);
 
   const adminRefs = await req("/api/admin/referrals", { token: adminToken });
-  const nehaReward = (
+  const reward = (
     adminRefs.data.referrals as Array<{
       referred_email: string;
       amount_rs: number;
       reward_id: number;
     }>
-  ).find((r) => r.referred_email === "karan.test@creator.in");
-  assert.ok(nehaReward);
-  assert.equal(nehaReward.amount_rs, 100);
+  ).find((r) => r.referred_email === referred.email);
+  assert.ok(reward);
+  assert.equal(reward.amount_rs, 100);
 
   const payReward = await req(
-    `/api/admin/referrals/rewards/${nehaReward.reward_id}`,
+    `/api/admin/referrals/rewards/${reward.reward_id}`,
     {
       method: "PATCH",
       token: adminToken,
@@ -267,21 +424,20 @@ test("enforces ₹99 gate, Razorpay webhook verification, gamification, referral
   assert.equal(csvRes.status, 200);
   assert.match(csvRes.raw, /payment_id,influencer_name/);
 
-  // 8. Admin suspends and reactivates user, verifying 403 while suspended
-  const suspendRes = await req(`/api/admin/influencers/${karanUserId}/status`, {
+  // Suspension blocks protected access immediately; reactivation restores access
+  const suspendRes = await req(`/api/admin/influencers/${referred.id}/status`, {
     method: "PATCH",
     token: adminToken,
     body: { status: "suspended" },
   });
   assert.equal(suspendRes.status, 200);
-
-  const suspendedDash = await req("/api/influencer/dashboard", {
-    token: karanToken,
-  });
-  assert.equal(suspendedDash.status, 403);
+  assert.equal(
+    (await req("/api/influencer/dashboard", { token: referred.token })).status,
+    403,
+  );
 
   const reactivateRes = await req(
-    `/api/admin/influencers/${karanUserId}/status`,
+    `/api/admin/influencers/${referred.id}/status`,
     {
       method: "PATCH",
       token: adminToken,
@@ -289,73 +445,149 @@ test("enforces ₹99 gate, Razorpay webhook verification, gamification, referral
     },
   );
   assert.equal(reactivateRes.status, 200);
+  assert.equal(
+    (await req("/api/influencer/dashboard", { token: referred.token })).status,
+    200,
+  );
 });
 
-test("validates route parameters, missing resources, and date filters cleanly", async () => {
-  const adminLogin = await req("/api/auth/login", {
+test("validates route parameters, query filters, missing resources, and error contracts", async () => {
+  const adminToken = await loginAdmin();
+
+  const cases = await Promise.all([
+    req("/api/admin/brands/not-a-number", {
+      method: "DELETE",
+      token: adminToken,
+    }),
+    req("/api/admin/brands/999999", { method: "DELETE", token: adminToken }),
+    req("/api/admin/brands/1", {
+      method: "PUT",
+      token: adminToken,
+      body: { name: "" },
+    }),
+    req("/api/admin/reports?from=not-a-date", { token: adminToken }),
+    req("/api/admin/pipeline?brandId=abc", { token: adminToken }),
+    req("/api/auth/register", {
+      method: "POST",
+      body: {
+        fullName: "Bad Email",
+        email: "not-an-email",
+        phone: "9999900099",
+        password: "Password123",
+        niche: "Tech",
+        city: "Delhi",
+      },
+    }),
+    req("/api/admin/gamification", {
+      method: "PUT",
+      token: adminToken,
+      body: { medals: [{ code: "PLATINUM", min_points: 500 }] },
+    }),
+  ]);
+
+  assert.deepEqual(
+    cases.map((c) => c.status),
+    [400, 404, 400, 400, 400, 400, 400],
+  );
+
+  const notFoundRes = await req("/api/nonexistent-endpoint");
+  assert.equal(notFoundRes.status, 404);
+  assert.match(
+    notFoundRes.data.error,
+    /Route not found: GET \/api\/nonexistent-endpoint/,
+  );
+
+  const badJson = await fetch(`${baseUrl}/api/auth/login`, {
     method: "POST",
-    body: {
-      email: "admin@influencerhub.in",
-      password: "Admin@123",
-      role: "admin",
-    },
+    headers: { "Content-Type": "application/json" },
+    body: "{invalid json",
   });
-  assert.equal(adminLogin.status, 200);
-  const adminToken = adminLogin.data.token as string;
-
-  const badBrandId = await req("/api/admin/brands/not-a-number", {
-    method: "DELETE",
-    token: adminToken,
-  });
-  assert.equal(badBrandId.status, 400);
-
-  const missingBrand = await req("/api/admin/brands/999999", {
-    method: "DELETE",
-    token: adminToken,
-  });
-  assert.equal(missingBrand.status, 404);
-
-  const invalidBrandPut = await req("/api/admin/brands/1", {
-    method: "PUT",
-    token: adminToken,
-    body: { name: "" },
-  });
-  assert.equal(invalidBrandPut.status, 400);
-
-  const invalidReportDate = await req("/api/admin/reports?from=not-a-date", {
-    token: adminToken,
-  });
-  assert.equal(invalidReportDate.status, 400);
-
-  const badEmailReg = await req("/api/auth/register", {
-    method: "POST",
-    body: {
-      fullName: "Bad Email",
-      email: "not-an-email",
-      phone: "9999900099",
-      password: "Password123",
-      niche: "Tech",
-      city: "Delhi",
-    },
-  });
-  assert.equal(badEmailReg.status, 400);
-
-  const badGamification = await req("/api/admin/gamification", {
-    method: "PUT",
-    token: adminToken,
-    body: { medals: [{ code: "PLATINUM", min_points: 500 }] },
-  });
-  assert.equal(badGamification.status, 400);
+  assert.equal(badJson.status, 400);
+  const badJsonData = (await badJson.json()) as { error: string };
+  assert.equal(badJsonData.error, "Invalid JSON request body");
 });
 
-test("parseEnv fails fast on invalid production, Razorpay, or numeric configuration", () => {
+test("security headers, CORS policy, and production origin validation over real HTTP", async () => {
+  const health = await fetch(`${baseUrl}/api/health`, {
+    headers: { Origin: "http://localhost:5173" },
+  });
+  assert.equal(health.status, 200);
+  assert.equal(health.headers.get("x-powered-by"), null);
+  assert.equal(health.headers.get("x-content-type-options"), "nosniff");
+  assert.ok(
+    health.headers
+      .get("content-security-policy")
+      ?.includes("https://checkout.razorpay.com"),
+  );
+  assert.equal(
+    health.headers.get("access-control-allow-origin"),
+    "http://localhost:5173",
+  );
+
+  // Exercise production origin validation middleware through a real Express HTTP server
+  const prodApp = express();
+  prodApp.use(
+    createOriginValidationMiddleware("production", ["https://app.example.com"]),
+  );
+  prodApp.all("/test", (_req, res) => res.json({ ok: true }));
+  prodApp.use(globalErrorHandler);
+
+  let prodServer: Server | undefined;
+  try {
+    const prodOrigin = await new Promise<string>((resolve) => {
+      prodServer = prodApp.listen(0, "127.0.0.1", () => {
+        const addr = prodServer!.address() as AddressInfo;
+        resolve(`http://127.0.0.1:${addr.port}`);
+      });
+    });
+
+    const noOrigin = await req("/test", { method: "POST" }, prodOrigin);
+    const safeGet = await req(
+      "/test",
+      { method: "GET", headers: { Origin: "https://evil.example.com" } },
+      prodOrigin,
+    );
+    const sameOrigin = await req(
+      "/test",
+      { method: "POST", headers: { Origin: prodOrigin } },
+      prodOrigin,
+    );
+    const allowlisted = await req(
+      "/test",
+      { method: "POST", headers: { Origin: "https://app.example.com" } },
+      prodOrigin,
+    );
+    const rejected = await req(
+      "/test",
+      { method: "POST", headers: { Origin: "https://evil.example.com" } },
+      prodOrigin,
+    );
+
+    assert.deepEqual(
+      [
+        noOrigin.status,
+        safeGet.status,
+        sameOrigin.status,
+        allowlisted.status,
+        rejected.status,
+      ],
+      [200, 200, 200, 200, 403],
+    );
+  } finally {
+    await new Promise<void>((resolve) =>
+      prodServer ? prodServer.close(() => resolve()) : resolve(),
+    );
+  }
+});
+
+test("parseEnv fails fast on invalid production, Razorpay, or network configuration", () => {
   const valid = parseEnv({
     PORT: "4000",
     NODE_ENV: "development",
     RAZORPAY_KEY_ID: "  ",
   });
   assert.equal(valid.PORT, 4000);
-  assert.equal(valid.RAZORPAY_KEY_ID, null);
+  assert.equal(valid.RAZORPAY.keyId, null);
 
   assert.throws(
     () => parseEnv({ NODE_ENV: "production", JWT_SECRET: "short" }),
@@ -402,78 +634,7 @@ test("parseEnv fails fast on invalid production, Razorpay, or numeric configurat
   assert.equal(prod.TRUST_PROXY, 1);
 });
 
-test("applies helmet security headers and cors policy", async () => {
-  const res = await fetch(`${baseUrl}/api/health`, {
-    headers: { Origin: "http://localhost:5173" },
-  });
-  assert.equal(res.status, 200);
-  assert.equal(res.headers.get("x-powered-by"), null);
-  assert.equal(res.headers.get("x-content-type-options"), "nosniff");
-  assert.ok(
-    res.headers
-      .get("content-security-policy")
-      ?.includes("https://checkout.razorpay.com"),
-  );
-  assert.equal(
-    res.headers.get("access-control-allow-origin"),
-    "http://localhost:5173",
-  );
-});
-
-test("originValidation rejects unlisted origins on mutating requests in production", () => {
-  const mw = createOriginValidationMiddleware("production", [
-    "https://app.example.com",
-  ]);
-  const makeReq = (method: string, origin?: string) =>
-    ({
-      method,
-      protocol: "https",
-      headers: origin
-        ? { origin, host: "api.example.com" }
-        : { host: "api.example.com" },
-      get: (h: string) =>
-        h.toLowerCase() === "host" ? "api.example.com" : undefined,
-    }) as Parameters<typeof mw>[0];
-
-  let nextCalled = 0;
-  const next = () => {
-    nextCalled++;
-  };
-
-  // No Origin (mobile/webhook), GET, same-origin, and allowlisted Origin pass
-  mw(makeReq("POST"), {} as never, next);
-  mw(makeReq("GET", "https://evil.example.com"), {} as never, next);
-  mw(makeReq("POST", "https://api.example.com"), {} as never, next);
-  mw(makeReq("POST", "https://app.example.com"), {} as never, next);
-  assert.equal(nextCalled, 4);
-
-  // Unlisted Origin on mutating request throws 403
-  assert.throws(
-    () => mw(makeReq("POST", "https://evil.example.com"), {} as never, next),
-    (err: unknown) =>
-      err instanceof Error && (err as { status?: number }).status === 403,
-  );
-});
-
-test("notFoundHandler and globalErrorHandler return consistent JSON errors", async () => {
-  const notFoundRes = await req("/api/nonexistent-endpoint");
-  assert.equal(notFoundRes.status, 404);
-  assert.match(
-    notFoundRes.data.error,
-    /Route not found: GET \/api\/nonexistent-endpoint/,
-  );
-
-  const badJson = await fetch(`${baseUrl}/api/auth/login`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: "{invalid json",
-  });
-  assert.equal(badJson.status, 400);
-  const badJsonData = (await badJson.json()) as { error: string };
-  assert.equal(badJsonData.error, "Invalid JSON request body");
-});
-
-test("createGracefulShutdown drains idle connections, closes DB, is idempotent, and forces exit on timeout", async () => {
+test("createGracefulShutdown is idempotent, drains cleanly, and forces exit on timeout", async () => {
   const events: string[] = [];
   const exitCodes: number[] = [];
 
@@ -509,81 +670,24 @@ test("createGracefulShutdown drains idle connections, closes DB, is idempotent, 
   ]);
   assert.deepEqual(exitCodes, [0]);
 
-  // Timeout path forces connection closure and exits with code 1
-  const timedOutCodes: number[] = [];
+  // Timeout path forces connection closure and exits with code 1 without sleep timers
   let forcedAll = false;
-  const stalledShutdown = createGracefulShutdown({
-    server: {
-      close: () => undefined as never,
-      closeIdleConnections: () => {},
-      closeAllConnections: () => {
-        forcedAll = true;
+  const timedOutCode = await new Promise<number>((resolve) => {
+    const stalledShutdown = createGracefulShutdown({
+      server: {
+        close: () => undefined as never,
+        closeIdleConnections: () => {},
+        closeAllConnections: () => {
+          forcedAll = true;
+        },
       },
-    },
-    db: { close: async () => {} },
-    timeoutMs: 25,
-    onExit: (code) => {
-      timedOutCodes.push(code);
-    },
+      db: { close: async () => {} },
+      timeoutMs: 20,
+      onExit: resolve,
+    });
+    void stalledShutdown("SIGTERM", 0);
   });
-  void stalledShutdown("SIGTERM", 0);
-  await new Promise((r) => setTimeout(r, 60));
+
   assert.equal(forcedAll, true);
-  assert.deepEqual(timedOutCodes, [1]);
-});
-
-test("logout and password reset revoke prior JWTs and hash reset tokens in DB", async () => {
-  const reg = await req("/api/auth/register", {
-    method: "POST",
-    body: {
-      fullName: "Revoke Test",
-      email: "revoke.test@creator.in",
-      phone: "9999900077",
-      password: "Password123",
-      niche: "Tech",
-      city: "Pune",
-    },
-  });
-  assert.equal(reg.status, 201);
-  const oldToken = reg.data.token as string;
-
-  // Logout bumps token_version so oldToken is rejected
-  const out = await req("/api/auth/logout", {
-    method: "POST",
-    token: oldToken,
-  });
-  assert.equal(out.status, 200);
-
-  const staleMe = await req("/api/auth/me", { token: oldToken });
-  assert.equal(staleMe.status, 401);
-
-  // Forgot password stores hashed token (not plaintext), reset-password consumes it & revokes login token
-  const login = await req("/api/auth/login", {
-    method: "POST",
-    body: { email: "revoke.test@creator.in", password: "Password123" },
-  });
-  assert.equal(login.status, 200);
-  const activeToken = login.data.token as string;
-
-  const forgot = await req("/api/auth/forgot-password", {
-    method: "POST",
-    body: { email: "revoke.test@creator.in" },
-  });
-  assert.equal(forgot.status, 200);
-  const resetToken = forgot.data.resetToken as string;
-  assert.ok(resetToken);
-
-  const { rows: dbUser } = await db.query<{ reset_token: string }>(
-    "SELECT reset_token FROM users WHERE email = 'revoke.test@creator.in'",
-  );
-  assert.notEqual(dbUser[0].reset_token, resetToken);
-
-  const resetRes = await req("/api/auth/reset-password", {
-    method: "POST",
-    body: { token: resetToken, newPassword: "NewPassword123" },
-  });
-  assert.equal(resetRes.status, 200);
-
-  const revokedAfterReset = await req("/api/auth/me", { token: activeToken });
-  assert.equal(revokedAfterReset.status, 401);
+  assert.equal(timedOutCode, 1);
 });
