@@ -6,6 +6,7 @@ import { after, before, test } from "node:test";
 import { createApp } from "../src/app.ts";
 import { parseEnv } from "../src/config/index.ts";
 import { createDb, runMigrations } from "../src/lib/db.ts";
+import { createGracefulShutdown } from "../src/lib/shutdown.ts";
 import { createOriginValidationMiddleware } from "../src/middlewares/security.ts";
 import { ensureSeedData } from "../src/seed.ts";
 import type { DbClient } from "../src/types/index.ts";
@@ -468,4 +469,59 @@ test("notFoundHandler and globalErrorHandler return consistent JSON errors", asy
   assert.equal(badJson.status, 400);
   const badJsonData = (await badJson.json()) as { error: string };
   assert.equal(badJsonData.error, "Invalid JSON request body");
+});
+
+test("createGracefulShutdown drains idle connections, closes DB, is idempotent, and forces exit on timeout", async () => {
+  const events: string[] = [];
+  const exitCodes: number[] = [];
+
+  const shutdown = createGracefulShutdown({
+    server: {
+      close: (cb) => {
+        events.push("server.close");
+        cb?.();
+        return undefined as never;
+      },
+      closeIdleConnections: () => {
+        events.push("server.closeIdleConnections");
+      },
+      closeAllConnections: () => {
+        events.push("server.closeAllConnections");
+      },
+    },
+    db: {
+      close: async () => {
+        events.push("db.close");
+      },
+    },
+    onExit: (code) => {
+      exitCodes.push(code);
+    },
+  });
+
+  await Promise.all([shutdown("SIGTERM", 0), shutdown("SIGINT", 0)]);
+  assert.deepEqual(events, ["server.close", "server.closeIdleConnections", "db.close"]);
+  assert.deepEqual(exitCodes, [0]);
+
+  // Timeout path forces connection closure and exits with code 1
+  const timedOutCodes: number[] = [];
+  let forcedAll = false;
+  const stalledShutdown = createGracefulShutdown({
+    server: {
+      close: () => undefined as never,
+      closeIdleConnections: () => {},
+      closeAllConnections: () => {
+        forcedAll = true;
+      },
+    },
+    db: { close: async () => {} },
+    timeoutMs: 25,
+    onExit: (code) => {
+      timedOutCodes.push(code);
+    },
+  });
+  void stalledShutdown("SIGTERM", 0);
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(forcedAll, true);
+  assert.deepEqual(timedOutCodes, [1]);
 });

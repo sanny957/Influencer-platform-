@@ -1,6 +1,7 @@
 import { createApp } from "./app.ts";
 import { env } from "./config/index.ts";
 import { createDb, runMigrations } from "./lib/db.ts";
+import { createGracefulShutdown } from "./lib/shutdown.ts";
 import { ensureSeedData } from "./seed.ts";
 
 try {
@@ -15,17 +16,18 @@ try {
     );
   });
 
-  let shuttingDown = false;
-  async function shutdown(): Promise<void> {
-    if (shuttingDown) return;
-    shuttingDown = true;
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    await db.close();
-    process.exit(0);
-  }
+  const shutdown = createGracefulShutdown({ server, db });
 
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
+  process.once("SIGINT", () => void shutdown("SIGINT", 0));
+  process.once("SIGTERM", () => void shutdown("SIGTERM", 0));
+  process.once("uncaughtException", (err) => {
+    console.error("Uncaught exception:", err);
+    void shutdown("uncaughtException", 1);
+  });
+  process.once("unhandledRejection", (reason) => {
+    console.error("Unhandled rejection:", reason);
+    void shutdown("unhandledRejection", 1);
+  });
 } catch (err) {
   console.error(
     "Fatal startup error:",
