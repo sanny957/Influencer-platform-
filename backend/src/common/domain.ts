@@ -1,16 +1,10 @@
-import type { QueryExecutor } from "./types.ts";
-
-export interface SubscriptionRow {
-  id: number;
-  user_id: number;
-  plan_name: string;
-  amount_rs: number;
-  status: "pending" | "active" | "expired";
-  is_simulated: boolean;
-  starts_at: string | null;
-  expires_at: string | null;
-  created_at: string;
-}
+import {
+  MEDAL_RANK,
+  REFERRAL_REWARD_RS,
+  SUBSCRIPTION_PRICE_RS,
+  type MedalCode,
+} from "../config/index.ts";
+import type { QueryExecutor, SubscriptionRow } from "../types/index.ts";
 
 export interface AwardPointsInput {
   userId: number;
@@ -34,19 +28,26 @@ export async function createNotification(
   );
 }
 
-export async function notifyAdmins(
+export async function notifyRole(
   db: QueryExecutor,
+  role: "admin" | "influencer",
   type: string,
   title: string,
   message: string,
 ): Promise<void> {
-  const { rows } = await db.query<{ id: number }>(
-    "SELECT id FROM users WHERE role = 'admin' AND status = 'active'",
+  await db.query(
+    `INSERT INTO notifications (user_id, type, title, message)
+     SELECT id, $1, $2, $3 FROM users WHERE role = $4 AND status = 'active'`,
+    [type, title, message, role],
   );
-  for (const admin of rows) {
-    await createNotification(db, admin.id, type, title, message);
-  }
 }
+
+export const notifyAdmins = (
+  db: QueryExecutor,
+  type: string,
+  title: string,
+  message: string,
+): Promise<void> => notifyRole(db, "admin", type, title, message);
 
 export async function logAudit(
   db: QueryExecutor,
@@ -66,7 +67,6 @@ export async function getActiveSubscription(
   db: QueryExecutor,
   userId: number,
 ): Promise<SubscriptionRow | null> {
-  // Expire elapsed active subscriptions first so status stays consistent.
   await db.query(
     "UPDATE subscriptions SET status = 'expired' WHERE user_id = $1 AND status = 'active' AND expires_at <= NOW()",
     [userId],
@@ -84,41 +84,38 @@ export async function recomputeMedal(
   db: QueryExecutor,
   userId: number,
   totalPoints: number,
-): Promise<string> {
-  const { rows: medals } = await db.query<{
-    code: string;
-    name: string;
-    min_points: number;
-  }>("SELECT code, name, min_points FROM medals ORDER BY min_points DESC");
-  let nextCode = "BRONZE";
-  let nextName = "Bronze Medal";
-  for (const m of medals) {
-    if (totalPoints >= m.min_points) {
-      nextCode = m.code;
-      nextName = m.name;
-      break;
-    }
-  }
-  const { rows: prevRows } = await db.query<{ current_medal_code: string }>(
-    "SELECT current_medal_code FROM scorecards WHERE user_id = $1",
-    [userId],
-  );
-  const prevCode = prevRows[0]?.current_medal_code || "BRONZE";
+): Promise<MedalCode> {
+  const [{ rows: medals }, { rows: prevRows }] = await Promise.all([
+    db.query<{ code: MedalCode; name: string; min_points: number }>(
+      "SELECT code, name, min_points FROM medals ORDER BY min_points DESC",
+    ),
+    db.query<{ current_medal_code: MedalCode }>(
+      "SELECT current_medal_code FROM scorecards WHERE user_id = $1",
+      [userId],
+    ),
+  ]);
+
+  const matched = medals.find((m) => totalPoints >= m.min_points);
+  const nextCode: MedalCode = matched?.code ?? "BRONZE";
+  const nextName = matched?.name ?? "Bronze Medal";
+  const prevCode: MedalCode = prevRows[0]?.current_medal_code ?? "BRONZE";
+
   await db.query(
     "UPDATE scorecards SET current_medal_code = $1, updated_at = NOW() WHERE user_id = $2",
     [nextCode, userId],
   );
-  if (nextCode !== prevCode && totalPoints > 0) {
-    const rank: Record<string, number> = { BRONZE: 1, SILVER: 2, GOLD: 3 };
-    if ((rank[nextCode] || 0) > (rank[prevCode] || 0)) {
-      await createNotification(
-        db,
-        userId,
-        "medal_upgraded",
-        `Medal Upgraded to ${nextName}!`,
-        `Congratulations! Your scorecard reached ${totalPoints} points and unlocked ${nextName}.`,
-      );
-    }
+  if (
+    nextCode !== prevCode &&
+    totalPoints > 0 &&
+    MEDAL_RANK[nextCode] > MEDAL_RANK[prevCode]
+  ) {
+    await createNotification(
+      db,
+      userId,
+      "medal_upgraded",
+      `Medal Upgraded to ${nextName}!`,
+      `Congratulations! Your scorecard reached ${totalPoints} points and unlocked ${nextName}.`,
+    );
   }
   return nextCode;
 }
@@ -133,7 +130,11 @@ export async function awardPoints(
     reason,
     awardedBy = null,
   }: AwardPointsInput,
-): Promise<{ pointsAwarded: number; totalPoints: number; medalCode: string }> {
+): Promise<{
+  pointsAwarded: number;
+  totalPoints: number;
+  medalCode: MedalCode;
+}> {
   let pts = pointsDelta;
   if (pts === null || pts === undefined) {
     const { rows } = await db.query<{ points: number }>(
@@ -180,22 +181,21 @@ export async function qualifyReferralOnSubscription(
   if (existingReward.length > 0) return referral;
 
   await db.query(
-    `INSERT INTO referral_rewards (referral_id, referrer_user_id, amount_rs, status)
-     VALUES ($1, $2, 100, 'pending')`,
-    [referral.id, referral.referrer_user_id],
+    "INSERT INTO referral_rewards (referral_id, referrer_user_id, amount_rs, status) VALUES ($1, $2, $3, 'pending')",
+    [referral.id, referral.referrer_user_id, REFERRAL_REWARD_RS],
   );
   await createNotification(
     db,
     referral.referrer_user_id,
     "referral_reward_earned",
-    "₹100 Referral Reward Unlocked",
-    "Your referred creator activated a ₹99 subscription. ₹100 reward is queued for admin approval.",
+    `₹${REFERRAL_REWARD_RS} Referral Reward Unlocked`,
+    `Your referred creator activated a ₹${SUBSCRIPTION_PRICE_RS} subscription. ₹${REFERRAL_REWARD_RS} reward is queued for admin approval.`,
   );
   await notifyAdmins(
     db,
     "new_referral",
-    "Qualifying ₹100 Referral Pending Approval",
-    `Referral #${referral.id} qualified after ₹99 subscription payment.`,
+    `Qualifying ₹${REFERRAL_REWARD_RS} Referral Pending Approval`,
+    `Referral #${referral.id} qualified after ₹${SUBSCRIPTION_PRICE_RS} subscription payment.`,
   );
   return referral;
 }

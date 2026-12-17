@@ -3,10 +3,27 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { PGlite } from "@electric-sql/pglite";
-import type { DbClient, QueryExecutor, QueryResult } from "./types.ts";
+import type { DbClient, QueryExecutor, QueryResult } from "../types/index.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DEFAULT_DATA_DIR = path.resolve(__dirname, "../../data/pgdata");
+const DEFAULT_DATA_DIR = path.resolve(__dirname, "../../../data/pgdata");
+
+type RawQueryable = {
+  query: (
+    sql: string,
+    params?: unknown[],
+  ) => Promise<{ rows: unknown[]; rowCount?: number | null }>;
+};
+
+const toExecutor = (target: RawQueryable): QueryExecutor => ({
+  async query<T = Record<string, unknown>>(
+    sql: string,
+    params: unknown[] = [],
+  ): Promise<QueryResult<T>> {
+    const res = await target.query(sql, params);
+    return { rows: res.rows as T[], rowCount: res.rowCount };
+  },
+});
 
 export interface CreateDbOptions {
   databaseUrl?: string;
@@ -19,30 +36,16 @@ export async function createDb(
   const databaseUrl = options.databaseUrl ?? process.env.DATABASE_URL;
   if (databaseUrl) {
     const pool = new pg.Pool({ connectionString: databaseUrl });
+    const execPool = toExecutor(pool);
     return {
       mode: "postgres",
-      query: async <T = Record<string, unknown>>(
-        sql: string,
-        params: unknown[] = [],
-      ): Promise<QueryResult<T>> => {
-        const res = await pool.query(sql, params);
-        return { rows: res.rows as T[] };
-      },
+      query: execPool.query,
       exec: (sql: string) => pool.query(sql),
       async transaction<T>(fn: (tx: QueryExecutor) => Promise<T>): Promise<T> {
         const client = await pool.connect();
         try {
           await client.query("BEGIN");
-          const tx: QueryExecutor = {
-            query: async <R = Record<string, unknown>>(
-              s: string,
-              p: unknown[] = [],
-            ): Promise<QueryResult<R>> => {
-              const res = await client.query(s, p);
-              return { rows: res.rows as R[] };
-            },
-          };
-          const result = await fn(tx);
+          const result = await fn(toExecutor(client));
           await client.query("COMMIT");
           return result;
         } catch (err) {
@@ -63,29 +66,20 @@ export async function createDb(
   const pglite = new PGlite(dataDir === "memory://" ? undefined : dataDir);
   await pglite.waitReady;
 
+  const execLite = toExecutor(pglite);
   return {
     mode: "pglite",
-    query: <T = Record<string, unknown>>(
-      sql: string,
-      params: unknown[] = [],
-    ): Promise<QueryResult<T>> => pglite.query<T>(sql, params),
+    query: execLite.query,
     exec: (sql: string) => pglite.exec(sql),
     transaction: <T>(fn: (tx: QueryExecutor) => Promise<T>): Promise<T> =>
-      pglite.transaction((tx) =>
-        fn({
-          query: <R = Record<string, unknown>>(
-            s: string,
-            p: unknown[] = [],
-          ): Promise<QueryResult<R>> => tx.query<R>(s, p),
-        }),
-      ),
+      pglite.transaction((tx) => fn(toExecutor(tx))),
     close: () => pglite.close(),
   };
 }
 
 export async function runMigrations(db: DbClient): Promise<void> {
   const sql = fs.readFileSync(
-    path.resolve(__dirname, "../migrations/001_init.sql"),
+    path.resolve(__dirname, "../../migrations/001_init.sql"),
     "utf8",
   );
   await db.exec(sql);

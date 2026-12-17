@@ -1,5 +1,5 @@
-import { hashPassword } from "./auth.ts";
-import type { DbClient } from "./types.ts";
+import { hashPassword } from "./lib/crypto.ts";
+import type { DbClient } from "./types/index.ts";
 
 interface SeedCreator {
   email: string;

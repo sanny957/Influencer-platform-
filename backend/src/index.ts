@@ -1,8 +1,7 @@
-import { createDb, runMigrations } from "./db.ts";
-import { ensureSeedData } from "./seed.ts";
 import { createApp } from "./app.ts";
-
-const PORT = Number(process.env.PORT || 4000);
+import { PORT } from "./config/index.ts";
+import { createDb, runMigrations } from "./lib/db.ts";
+import { ensureSeedData } from "./seed.ts";
 
 const db = await createDb();
 await runMigrations(db);
@@ -15,8 +14,14 @@ const server = app.listen(PORT, () => {
   );
 });
 
-process.on("SIGINT", async () => {
-  server.close();
+let shuttingDown = false;
+async function shutdown(): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  await new Promise<void>((resolve) => server.close(() => resolve()));
   await db.close();
   process.exit(0);
-});
+}
+
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);

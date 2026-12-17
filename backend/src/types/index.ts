@@ -10,6 +10,7 @@ export interface AuthUser {
 
 export interface QueryResult<T = Record<string, unknown>> {
   rows: T[];
+  rowCount?: number | null;
 }
 
 export interface QueryExecutor {
@@ -26,13 +27,16 @@ export interface DbClient extends QueryExecutor {
   close(): Promise<void>;
 }
 
-export class HttpError extends Error {
-  status: number;
-
-  constructor(status: number, message: string) {
-    super(message);
-    this.status = status;
-  }
+export interface SubscriptionRow {
+  id: number;
+  user_id: number;
+  plan_name: string;
+  amount_rs: number;
+  status: "pending" | "active" | "expired";
+  is_simulated: boolean;
+  starts_at: string | null;
+  expires_at: string | null;
+  created_at: string;
 }
 
 declare module "express-serve-static-core" {

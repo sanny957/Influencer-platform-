@@ -3,10 +3,10 @@ import crypto from "node:crypto";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
-import { createDb, runMigrations } from "../src/db.ts";
-import { ensureSeedData } from "../src/seed.ts";
 import { createApp } from "../src/app.ts";
-import type { DbClient } from "../src/types.ts";
+import { createDb, runMigrations } from "../src/lib/db.ts";
+import { ensureSeedData } from "../src/seed.ts";
+import type { DbClient } from "../src/types/index.ts";
 
 let db: DbClient;
 let server: Server;
@@ -59,7 +59,7 @@ before(async () => {
 });
 
 after(async () => {
-  server?.close();
+  await new Promise<void>((resolve) => server?.close(() => resolve()));
   await db?.close();
 });
 
@@ -96,6 +96,7 @@ test("enforces ₹99 gate, Razorpay webhook verification, gamification, referral
   });
   assert.equal(reg2.status, 201);
   const karanToken = reg2.data.token as string;
+  const karanUserId = reg2.data.user.id as number;
 
   // 2. Influencer cannot access admin endpoints
   const forbidden = await req("/api/admin/overview", { token: karanToken });
@@ -124,7 +125,7 @@ test("enforces ₹99 gate, Razorpay webhook verification, gamification, referral
   );
   assert.equal(blockedAccept.status, 402);
 
-  // 4. Create ₹99 order and activate via signed Razorpay webhook
+  // 4. Create ₹99 order, reject bad webhook signature, then activate via signed webhook (idempotently)
   const order = await req("/api/subscriptions/create-order", {
     method: "POST",
     token: karanToken,
@@ -138,6 +139,13 @@ test("enforces ₹99 gate, Razorpay webhook verification, gamification, referral
       payment: { entity: { id: "pay_wh_123", order_id: order.data.orderId } },
     },
   };
+  const badWh = await req("/api/subscriptions/webhook", {
+    method: "POST",
+    body: whPayload,
+    headers: { "x-razorpay-signature": "invalid_sig" },
+  });
+  assert.equal(badWh.status, 400);
+
   const whRaw = JSON.stringify(whPayload);
   const whSig = crypto
     .createHmac("sha256", "test_wh_secret")
@@ -150,6 +158,15 @@ test("enforces ₹99 gate, Razorpay webhook verification, gamification, referral
   });
   assert.equal(whRes.status, 200);
   assert.equal(whRes.data.webhookVerified, true);
+
+  // Replaying the same webhook must be idempotent
+  const whReplay = await req("/api/subscriptions/webhook", {
+    method: "POST",
+    body: whPayload,
+    headers: { "x-razorpay-signature": whSig },
+  });
+  assert.equal(whReplay.status, 200);
+  assert.equal(whReplay.data.subscriptionId, whRes.data.subscriptionId);
 
   // 5. Unlocked opportunities now visible and can be accepted / passed once
   const unlocked = await req("/api/influencer/opportunities", {
@@ -247,4 +264,64 @@ test("enforces ₹99 gate, Razorpay webhook verification, gamification, referral
   const csvRes = await req("/api/admin/reports/export", { token: adminToken });
   assert.equal(csvRes.status, 200);
   assert.match(csvRes.raw, /payment_id,influencer_name/);
+
+  // 8. Admin suspends and reactivates user, verifying 403 while suspended
+  const suspendRes = await req(`/api/admin/influencers/${karanUserId}/status`, {
+    method: "PATCH",
+    token: adminToken,
+    body: { status: "suspended" },
+  });
+  assert.equal(suspendRes.status, 200);
+
+  const suspendedDash = await req("/api/influencer/dashboard", {
+    token: karanToken,
+  });
+  assert.equal(suspendedDash.status, 403);
+
+  const reactivateRes = await req(
+    `/api/admin/influencers/${karanUserId}/status`,
+    {
+      method: "PATCH",
+      token: adminToken,
+      body: { status: "active" },
+    },
+  );
+  assert.equal(reactivateRes.status, 200);
+});
+
+test("validates route parameters, missing resources, and date filters cleanly", async () => {
+  const adminLogin = await req("/api/auth/login", {
+    method: "POST",
+    body: {
+      email: "admin@influencerhub.in",
+      password: "Admin@123",
+      role: "admin",
+    },
+  });
+  assert.equal(adminLogin.status, 200);
+  const adminToken = adminLogin.data.token as string;
+
+  const badBrandId = await req("/api/admin/brands/not-a-number", {
+    method: "DELETE",
+    token: adminToken,
+  });
+  assert.equal(badBrandId.status, 400);
+
+  const missingBrand = await req("/api/admin/brands/999999", {
+    method: "DELETE",
+    token: adminToken,
+  });
+  assert.equal(missingBrand.status, 404);
+
+  const invalidBrandPut = await req("/api/admin/brands/1", {
+    method: "PUT",
+    token: adminToken,
+    body: { name: "" },
+  });
+  assert.equal(invalidBrandPut.status, 400);
+
+  const invalidReportDate = await req("/api/admin/reports?from=not-a-date", {
+    token: adminToken,
+  });
+  assert.equal(invalidReportDate.status, 400);
 });

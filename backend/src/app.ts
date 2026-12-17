@@ -2,24 +2,25 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express, { type Express } from "express";
-import { makeAuthMiddleware } from "./auth.ts";
-import { createAuthRouter } from "./routes/auth.ts";
-import { createSubscriptionsRouter } from "./routes/subscriptions.ts";
-import { createInfluencerRouter } from "./routes/influencer.ts";
-import { createAdminRouter } from "./routes/admin.ts";
-import type { DbClient } from "./types.ts";
+import { REFERRAL_REWARD_RS, SUBSCRIPTION_PRICE_RS } from "./config/index.ts";
+import { makeAuthMiddleware } from "./middlewares/auth.ts";
+import { errorMiddleware } from "./middlewares/error.ts";
+import { createAdminCrmRoutes } from "./modules/admin-crm/admin-crm.route.ts";
+import { createAdminOpsRoutes } from "./modules/admin-ops/admin-ops.route.ts";
+import { createAuthRoutes } from "./modules/auth/auth.route.ts";
+import { createInfluencerRoutes } from "./modules/influencer/influencer.route.ts";
+import { createSubscriptionsRoutes } from "./modules/subscriptions/subscriptions.route.ts";
+import type { DbClient } from "./types/index.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST_DIR = path.resolve(__dirname, "../../frontend/dist");
 
 export function createApp(db: DbClient): Express {
   const app = express();
+
   app.use((req, res, next) => {
     res.setHeader("Access-Control-Allow-Origin", "*");
-    res.setHeader(
-      "Access-Control-Allow-Methods",
-      "GET,POST,PUT,PATCH,DELETE,OPTIONS",
-    );
+    res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
     res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization");
     if (req.method === "OPTIONS") {
       res.sendStatus(204);
@@ -27,55 +28,53 @@ export function createApp(db: DbClient): Express {
     }
     next();
   });
+
   app.use(
     express.json({
       limit: "1mb",
       verify: (req, _res, buf) => {
         (req as express.Request).rawBody = buf.toString("utf8");
       },
-    }),
+    })
   );
 
   // Public landing stats endpoint (counts only, no private details)
   app.get("/api/public/summary", async (_req, res) => {
-    const { rows: opp } = await db.query<{ cnt: number }>(
-      "SELECT COUNT(*)::int AS cnt FROM opportunities WHERE status = 'published'",
-    );
-    const { rows: inf } = await db.query<{ cnt: number }>(
-      "SELECT COUNT(*)::int AS cnt FROM users WHERE role = 'influencer'",
-    );
-    const { rows: br } = await db.query<{ cnt: number }>(
-      "SELECT COUNT(*)::int AS cnt FROM brands WHERE status = 'active'",
-    );
+    const [{ rows: opp }, { rows: inf }, { rows: br }] = await Promise.all([
+      db.query<{ cnt: number }>("SELECT COUNT(*)::int AS cnt FROM opportunities WHERE status = 'published'"),
+      db.query<{ cnt: number }>("SELECT COUNT(*)::int AS cnt FROM users WHERE role = 'influencer'"),
+      db.query<{ cnt: number }>("SELECT COUNT(*)::int AS cnt FROM brands WHERE status = 'active'"),
+    ]);
     res.json({
       publishedOpportunities: opp[0].cnt,
       registeredInfluencers: inf[0].cnt,
       activeBrands: br[0].cnt,
-      subscriptionPriceRs: 99,
-      referralRewardRs: 100,
+      subscriptionPriceRs: SUBSCRIPTION_PRICE_RS,
+      referralRewardRs: REFERRAL_REWARD_RS,
     });
   });
 
-  app.get("/api/health", (_req, res) =>
-    res.json({ ok: true, dbMode: db.mode }),
-  );
+  app.get("/api/health", (_req, res) => res.json({ ok: true, dbMode: db.mode }));
 
   const requireAuth = makeAuthMiddleware(db);
-  app.use("/api/auth", createAuthRouter(db, requireAuth));
-  app.use("/api/subscriptions", createSubscriptionsRouter(db, requireAuth));
-  app.use("/api/influencer", createInfluencerRouter(db, requireAuth));
-  app.use("/api/admin", createAdminRouter(db, requireAuth));
+  app.use("/api/auth", createAuthRoutes(db, requireAuth));
+  app.use("/api/subscriptions", createSubscriptionsRoutes(db, requireAuth));
+  app.use("/api/influencer", createInfluencerRoutes(db, requireAuth));
+  app.use("/api/admin", createAdminCrmRoutes(db, requireAuth));
+  app.use("/api/admin", createAdminOpsRoutes(db, requireAuth));
 
   if (fs.existsSync(DIST_DIR)) {
     app.use(express.static(DIST_DIR));
-    app.get("*", (req, res, next) => {
-      if (req.path.startsWith("/api/")) {
+    app.use((req, res, next) => {
+      if (req.method !== "GET" || req.path.startsWith("/api/")) {
         next();
         return;
       }
       res.sendFile(path.join(DIST_DIR, "index.html"));
     });
   }
+
+  app.use(errorMiddleware);
 
   return app;
 }

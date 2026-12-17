@@ -1,4 +1,4 @@
-import { createDb, runMigrations } from "./db.ts";
+import { createDb, runMigrations } from "./lib/db.ts";
 
 const db = await createDb();
 await runMigrations(db);
