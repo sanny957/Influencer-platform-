@@ -10,14 +10,27 @@ const run = (args: string[]): ChildProcess =>
         shell: process.platform === "win32",
       });
 
-const backend = run(["--prefix", "backend", "start"]);
-const frontend = run(["--prefix", "frontend", "run", "dev"]);
+const children = [
+  run(["--prefix", "backend", "start"]),
+  run(["--prefix", "frontend", "run", "dev"]),
+];
 
-const shutdown = (): void => {
-  backend.kill();
-  frontend.kill();
-  process.exit(0);
+let shuttingDown = false;
+
+const shutdown = (exitCode = 0): void => {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  for (const child of children) {
+    if (!child.killed) child.kill();
+  }
+  process.exit(exitCode);
 };
 
-process.on("SIGINT", shutdown);
-process.on("SIGTERM", shutdown);
+for (const child of children) {
+  child.on("exit", (code) => {
+    if (!shuttingDown) shutdown(code ?? 1);
+  });
+}
+
+process.on("SIGINT", () => shutdown(0));
+process.on("SIGTERM", () => shutdown(0));
