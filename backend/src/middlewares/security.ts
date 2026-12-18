@@ -75,6 +75,17 @@ export function createOriginValidationMiddleware(
   };
 }
 
+export function createApiRateLimiter(limit = 300): RequestHandler {
+  return rateLimit({
+    windowMs: 60 * 1000,
+    limit,
+    standardHeaders: true,
+    legacyHeaders: false,
+    skip: (req) => req.path === "/health",
+    message: { error: "Too many requests. Please try again shortly." },
+  });
+}
+
 export function createAuthRateLimiter(limit = 20): RequestHandler {
   return rateLimit({
     windowMs: 15 * 60 * 1000,
@@ -89,4 +100,5 @@ export function createAuthRateLimiter(limit = 20): RequestHandler {
 
 export const corsMiddleware = cors(buildCorsOptions());
 export const originValidationMiddleware = createOriginValidationMiddleware();
+export const apiRateLimiter = createApiRateLimiter();
 export const authRateLimiter = createAuthRateLimiter();

@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { PGlite } from "@electric-sql/pglite";
 import { env } from "../config/index.ts";
+import { logger } from "./logger.ts";
 import type { DbClient, QueryExecutor, QueryResult } from "../types/index.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -37,6 +38,9 @@ export async function createDb(
   const databaseUrl = options.databaseUrl ?? env.DATABASE_URL;
   if (databaseUrl) {
     const pool = new pg.Pool({ connectionString: databaseUrl });
+    pool.on("error", (err) => {
+      logger.error({ err }, "Unexpected PostgreSQL pool error");
+    });
     const execPool = toExecutor(pool);
     return {
       mode: "postgres",

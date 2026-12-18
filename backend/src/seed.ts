@@ -1,4 +1,8 @@
-import { REFERRAL_REWARD_RS, SUBSCRIPTION_PRICE_RS } from "./config/index.ts";
+import {
+  REFERRAL_REWARD_RS,
+  SUBSCRIPTION_PRICE_RS,
+  env,
+} from "./config/index.ts";
 import { hashPassword } from "./lib/crypto.ts";
 import type { DbClient } from "./types/index.ts";
 
@@ -41,15 +45,19 @@ export async function ensureSeedData(db: DbClient): Promise<boolean> {
     ON CONFLICT (rule_key) DO NOTHING
   `);
 
+  if (env.NODE_ENV === "production") return false;
+
   const { rows: existingUsers } = await db.query<{ cnt: number }>(
     "SELECT COUNT(*)::int AS cnt FROM users",
   );
   if (existingUsers[0].cnt > 0) return false;
 
-  await db.transaction(async (tx) => {
-    const adminPass = hashPassword("Admin@123");
-    const infPass = hashPassword("Creator@123");
+  const [adminPass, infPass] = await Promise.all([
+    hashPassword("Admin@123"),
+    hashPassword("Creator@123"),
+  ]);
 
+  await db.transaction(async (tx) => {
     const { rows: adminRows } = await tx.query<{ id: number }>(
       "INSERT INTO users (email, password_hash, role) VALUES ($1, $2, 'admin') RETURNING id",
       ["admin@influencerhub.in", adminPass],

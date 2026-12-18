@@ -237,3 +237,7 @@ CREATE INDEX IF NOT EXISTS idx_applications_stage ON applications(stage);
 CREATE INDEX IF NOT EXISTS idx_subscriptions_user ON subscriptions(user_id, status, expires_at);
 CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, is_read);
 CREATE INDEX IF NOT EXISTS idx_referrals_referrer ON referrals(referrer_user_id);
+CREATE INDEX IF NOT EXISTS idx_payments_user ON payments(user_id);
+CREATE INDEX IF NOT EXISTS idx_payments_created ON payments(created_at);
+CREATE INDEX IF NOT EXISTS idx_points_tx_user ON points_transactions(user_id);
+CREATE INDEX IF NOT EXISTS idx_referral_rewards_status_created ON referral_rewards(status, created_at);

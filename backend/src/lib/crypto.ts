@@ -1,6 +1,9 @@
 import crypto from "node:crypto";
+import { promisify } from "node:util";
 import { TOKEN_TTL_SECONDS, env } from "../config/index.ts";
 import type { UserRole } from "../types/index.ts";
+
+const scryptAsync = promisify(crypto.scrypt);
 
 export interface TokenClaims {
   sub: number;
@@ -19,16 +22,19 @@ export function hashResetToken(token: string): string {
   return crypto.createHash("sha256").update(token).digest("hex");
 }
 
-export function hashPassword(password: string): string {
+export async function hashPassword(password: string): Promise<string> {
   const salt = crypto.randomBytes(16).toString("hex");
-  const hash = crypto.scryptSync(password, salt, 64).toString("hex");
-  return `${salt}:${hash}`;
+  const derived = (await scryptAsync(password, salt, 64)) as Buffer;
+  return `${salt}:${derived.toString("hex")}`;
 }
 
-export function verifyPassword(password: string, stored: string): boolean {
+export async function verifyPassword(
+  password: string,
+  stored: string,
+): Promise<boolean> {
   const [salt, hash] = String(stored || "").split(":");
   if (!salt || !hash) return false;
-  const derived = crypto.scryptSync(password, salt, 64);
+  const derived = (await scryptAsync(password, salt, 64)) as Buffer;
   const target = Buffer.from(hash, "hex");
   return (
     derived.length === target.length && crypto.timingSafeEqual(derived, target)
@@ -66,9 +72,16 @@ export function verifyToken(token: string): TokenClaims | null {
     .digest("base64url");
   if (!timingSafeEqualStr(sig, expected)) return null;
   try {
+    const parsedHeader = JSON.parse(
+      Buffer.from(header, "base64url").toString("utf8"),
+    ) as { alg?: unknown; typ?: unknown };
+    if (parsedHeader.alg !== "HS256" || parsedHeader.typ !== "JWT") return null;
+
     const decoded = JSON.parse(
       Buffer.from(body, "base64url").toString("utf8"),
     ) as TokenClaims;
+    if (!Number.isInteger(decoded.sub) || decoded.sub <= 0) return null;
+    if (decoded.role !== "admin" && decoded.role !== "influencer") return null;
     if (!decoded.exp || decoded.exp < Math.floor(Date.now() / 1000))
       return null;
     if (typeof decoded.ver !== "number") return null;

@@ -5,7 +5,8 @@ import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
 import express from "express";
 import { createApp } from "../src/app.ts";
-import { parseEnv } from "../src/config/index.ts";
+import { env, parseEnv } from "../src/config/index.ts";
+import { signToken, verifyToken } from "../src/lib/crypto.ts";
 import { createDb, runMigrations } from "../src/lib/db.ts";
 import { createGracefulShutdown } from "../src/lib/shutdown.ts";
 import { globalErrorHandler } from "../src/middlewares/error.ts";
@@ -328,6 +329,7 @@ test("₹99 subscription gate, Razorpay webhook verification, idempotency, and o
 test("end-to-end referral reward, campaign completion points, CSV export, and suspension isolation", async () => {
   const referrer = await registerInfluencer();
   const referred = await registerInfluencer({
+    fullName: "=SUM(1,2)",
     referralCode: referrer.referralCode,
   });
   const outsider = await registerInfluencer();
@@ -420,9 +422,31 @@ test("end-to-end referral reward, campaign completion points, CSV export, and su
   );
   assert.equal(payReward.status, 200);
 
+  // Paid reward cannot be re-paid or rejected
+  const doublePay = await req(
+    `/api/admin/referrals/rewards/${reward.reward_id}`,
+    {
+      method: "PATCH",
+      token: adminToken,
+      body: { action: "pay", payoutReference: "UPI-DUP" },
+    },
+  );
+  assert.equal(doublePay.status, 409);
+
+  const rejectPaid = await req(
+    `/api/admin/referrals/rewards/${reward.reward_id}`,
+    {
+      method: "PATCH",
+      token: adminToken,
+      body: { action: "reject" },
+    },
+  );
+  assert.equal(rejectPaid.status, 409);
+
   const csvRes = await req("/api/admin/reports/export", { token: adminToken });
   assert.equal(csvRes.status, 200);
   assert.match(csvRes.raw, /payment_id,influencer_name/);
+  assert.match(csvRes.raw, /"'=SUM\(1,2\)"/);
 
   // Suspension blocks protected access immediately; reactivation restores access
   const suspendRes = await req(`/api/admin/influencers/${referred.id}/status`, {
@@ -690,4 +714,33 @@ test("createGracefulShutdown is idempotent, drains cleanly, and forces exit on t
 
   assert.equal(forcedAll, true);
   assert.equal(timedOutCode, 1);
+});
+
+test("verifyToken rejects invalid alg header, non-positive sub, or unknown role", () => {
+  const valid = signToken({ sub: 42, role: "influencer", ver: 0 });
+  assert.equal(verifyToken(valid)?.sub, 42);
+
+  const mint = (headerObj: object, bodyObj: object) => {
+    const h = Buffer.from(JSON.stringify(headerObj)).toString("base64url");
+    const b = Buffer.from(JSON.stringify(bodyObj)).toString("base64url");
+    const s = crypto
+      .createHmac("sha256", env.JWT_SECRET)
+      .update(`${h}.${b}`)
+      .digest("base64url");
+    return `${h}.${b}.${s}`;
+  };
+  const exp = Math.floor(Date.now() / 1000) + 3600;
+
+  assert.equal(
+    verifyToken(mint({ alg: "HS512", typ: "JWT" }, { sub: 42, role: "influencer", ver: 0, exp })),
+    null,
+  );
+  assert.equal(
+    verifyToken(mint({ alg: "HS256", typ: "JWT" }, { sub: -1, role: "influencer", ver: 0, exp })),
+    null,
+  );
+  assert.equal(
+    verifyToken(mint({ alg: "HS256", typ: "JWT" }, { sub: 42, role: "superadmin", ver: 0, exp })),
+    null,
+  );
 });

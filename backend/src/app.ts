@@ -13,6 +13,7 @@ import { globalErrorHandler } from "./middlewares/error.ts";
 import { requestLogger } from "./middlewares/logger.ts";
 import { notFoundHandler } from "./middlewares/not-found.ts";
 import {
+  apiRateLimiter,
   corsMiddleware,
   helmetMiddleware,
   originValidationMiddleware,
@@ -53,6 +54,7 @@ export function createApp(
   app.use(corsMiddleware);
   app.use(requestLogger);
   app.use("/api", originValidationMiddleware);
+  app.use("/api", apiRateLimiter);
 
   app.use(
     express.json({
@@ -85,9 +87,14 @@ export function createApp(
     });
   });
 
-  app.get("/api/health", (_req, res) =>
-    res.json({ ok: true, dbMode: db.mode }),
-  );
+  app.get("/api/health", async (_req, res) => {
+    try {
+      await db.query("SELECT 1");
+      res.json({ ok: true, dbMode: db.mode });
+    } catch {
+      res.status(503).json({ ok: false, dbMode: db.mode });
+    }
+  });
 
   const requireAuth = makeAuthMiddleware(db);
   app.use("/api/auth", createAuthRoutes(db, requireAuth));
@@ -100,12 +107,27 @@ export function createApp(
   app.use("/api/admin", createAdminOpsRoutes(db, requireAuth));
 
   if (fs.existsSync(DIST_DIR)) {
-    app.use(express.static(DIST_DIR));
+    const assetsDir = path.join(DIST_DIR, "assets");
+    app.use(
+      express.static(DIST_DIR, {
+        setHeaders: (res, filePath) => {
+          if (filePath.startsWith(assetsDir)) {
+            res.setHeader(
+              "Cache-Control",
+              "public, max-age=31536000, immutable",
+            );
+          } else if (path.basename(filePath) === "index.html") {
+            res.setHeader("Cache-Control", "no-cache");
+          }
+        },
+      }),
+    );
     app.use((req, res, next) => {
       if (req.method !== "GET" || req.path.startsWith("/api/")) {
         next();
         return;
       }
+      res.setHeader("Cache-Control", "no-cache");
       res.sendFile(path.join(DIST_DIR, "index.html"));
     });
   }

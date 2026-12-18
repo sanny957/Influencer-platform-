@@ -46,11 +46,12 @@ export async function registerInfluencer(db: DbClient, input: RegisterInput) {
       referrerId = refRows[0]?.user_id ?? null;
     }
 
+    const passwordHash = await hashPassword(input.password);
     const { rows: userRows } = await tx.query<
       AuthUser & { token_version: number }
     >(
       "INSERT INTO users (email, password_hash, role) VALUES ($1, $2, 'influencer') RETURNING id, email, role, status, token_version",
-      [input.email, hashPassword(input.password)],
+      [input.email, passwordHash],
     );
     const { token_version: ver, ...created } = userRows[0];
     if (referrerId === created.id) referrerId = null;
@@ -122,7 +123,7 @@ export async function loginUser(
     [email],
   );
   const user = rows[0];
-  if (!user || !verifyPassword(password, user.password_hash)) {
+  if (!user || !(await verifyPassword(password, user.password_hash))) {
     throw unauthorized("Invalid email or password");
   }
   if (role && user.role !== role)
@@ -173,12 +174,13 @@ export async function resetPassword(
   token: string,
   newPassword: string,
 ) {
+  const passwordHash = await hashPassword(newPassword);
   const { rows } = await db.query<{ id: number }>(
     `UPDATE users
      SET password_hash = $1, reset_token = NULL, reset_token_expires_at = NULL, token_version = token_version + 1
      WHERE reset_token = $2 AND reset_token_expires_at > NOW()
      RETURNING id`,
-    [hashPassword(newPassword), hashResetToken(token)],
+    [passwordHash, hashResetToken(token)],
   );
   if (!rows[0]) throw badRequest("Invalid or expired reset token");
   return { message: "Password updated successfully" };

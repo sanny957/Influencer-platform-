@@ -1,5 +1,5 @@
 import { createNotification, logAudit } from "../../common/domain.ts";
-import { assertFound } from "../../common/errors.ts";
+import { assertFound, conflict } from "../../common/errors.ts";
 import { REFERRAL_REWARD_RS, type MedalCode } from "../../config/index.ts";
 import type { DbClient, QueryExecutor } from "../../types/index.ts";
 
@@ -177,20 +177,31 @@ export async function handleReferralAction(
       id: number;
       referral_id: number;
       referrer_user_id: number;
+      status: string;
     }>(
-      "SELECT id, referral_id, referrer_user_id FROM referral_rewards WHERE id = $1",
+      "SELECT id, referral_id, referrer_user_id, status FROM referral_rewards WHERE id = $1",
       [rewardId],
     );
     const reward = assertFound(rows[0], "Referral reward");
 
     if (action === "approve") {
+      if (reward.status !== "pending") {
+        throw conflict(
+          `Cannot approve a referral reward with status '${reward.status}'`,
+        );
+      }
       await tx.query(
-        "UPDATE referral_rewards SET status = 'approved', reviewed_by = $1 WHERE id = $2",
+        "UPDATE referral_rewards SET status = 'approved', reviewed_by = $1 WHERE id = $2 AND status = 'pending'",
         [adminId, rewardId],
       );
     } else if (action === "pay") {
+      if (reward.status !== "pending" && reward.status !== "approved") {
+        throw conflict(
+          `Cannot pay a referral reward with status '${reward.status}'`,
+        );
+      }
       await tx.query(
-        "UPDATE referral_rewards SET status = 'paid', payout_reference = $1, reviewed_by = $2, paid_at = NOW() WHERE id = $3",
+        "UPDATE referral_rewards SET status = 'paid', payout_reference = $1, reviewed_by = $2, paid_at = NOW() WHERE id = $3 AND status IN ('pending', 'approved')",
         [payoutReference || `PAYOUT-${rewardId}`, adminId, rewardId],
       );
       await createNotification(
@@ -201,8 +212,13 @@ export async function handleReferralAction(
         `Your ₹${REFERRAL_REWARD_RS} referral payout (${payoutReference || "UPI"}) is complete.`,
       );
     } else {
+      if (reward.status !== "pending" && reward.status !== "approved") {
+        throw conflict(
+          `Cannot reject a referral reward with status '${reward.status}'`,
+        );
+      }
       await tx.query(
-        "UPDATE referral_rewards SET status = 'rejected', reviewed_by = $1 WHERE id = $2",
+        "UPDATE referral_rewards SET status = 'rejected', reviewed_by = $1 WHERE id = $2 AND status IN ('pending', 'approved')",
         [adminId, rewardId],
       );
       await tx.query(
@@ -257,6 +273,12 @@ export async function getReports(db: DbClient, from: string, to: string) {
   };
 }
 
+function csvCell(value: unknown): string {
+  const str = String(value ?? "");
+  const safe = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
 export async function exportRevenueCsv(
   db: DbClient,
   from: string,
@@ -268,8 +290,8 @@ export async function exportRevenueCsv(
   const lines = rows.map((r) =>
     [
       r.id,
-      `"${String(r.full_name || "").replace(/"/g, '""')}"`,
-      r.email,
+      csvCell(r.full_name),
+      csvCell(r.email),
       r.gateway,
       r.amount_rs,
       r.is_simulated,

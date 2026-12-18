@@ -9,6 +9,7 @@ import { HttpError, assertFound, badRequest } from "../../common/errors.ts";
 import {
   SUBSCRIPTION_DAYS,
   SUBSCRIPTION_PRICE_RS,
+  env,
   type RazorpayConfig,
 } from "../../config/index.ts";
 import { timingSafeEqualStr } from "../../lib/crypto.ts";
@@ -46,6 +47,7 @@ async function createRazorpayOrder(
       "Content-Type": "application/json",
     },
     body: JSON.stringify({ amount: amountPaise, currency: "INR", receipt }),
+    signal: AbortSignal.timeout(10_000),
   });
   if (!resp.ok) throw new HttpError(502, "Razorpay order creation failed");
   return (await resp.json()) as { id: string };
@@ -172,6 +174,9 @@ export async function createSubscriptionOrder(
   userId: number,
   rzp: RazorpayConfig,
 ) {
+  if (rzp.isDemo && env.NODE_ENV === "production") {
+    throw new HttpError(503, "Payment gateway is not configured");
+  }
   let orderId = `order_demo_${crypto.randomBytes(6).toString("hex")}`;
   if (!rzp.isDemo && rzp.keyId && rzp.keySecret) {
     const order = await createRazorpayOrder(
@@ -237,6 +242,10 @@ export async function verifySubscriptionPayment(
     [input.orderId, userId],
   );
   const payment = assertFound(rows[0], "Payment order");
+
+  if (payment.is_simulated && env.NODE_ENV === "production") {
+    throw new HttpError(503, "Demo payments are disabled in production");
+  }
 
   if (!payment.is_simulated) {
     if (!rzp.keySecret)

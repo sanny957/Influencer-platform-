@@ -1,4 +1,13 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { z } from "zod";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT_ENV_PATH = path.resolve(__dirname, "../../../.env");
+if (fs.existsSync(ROOT_ENV_PATH)) {
+  process.loadEnvFile(ROOT_ENV_PATH);
+}
 
 export const SUBSCRIPTION_PRICE_RS = 99;
 export const SUBSCRIPTION_DAYS = 30;

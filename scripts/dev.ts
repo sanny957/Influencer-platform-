@@ -1,18 +1,25 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import path from "node:path";
 
-const npmExec = process.env.npm_execpath;
+const rootDir = path.resolve(import.meta.dirname, "..");
+const viteBin = path.join(
+  rootDir,
+  "frontend",
+  "node_modules",
+  "vite",
+  "bin",
+  "vite.js",
+);
 
-const run = (args: string[]): ChildProcess =>
-  npmExec
-    ? spawn(process.execPath, [npmExec, ...args], { stdio: "inherit" })
-    : spawn("npm", args, {
-        stdio: "inherit",
-        shell: process.platform === "win32",
-      });
+const spawnNode = (script: string, cwd: string): ChildProcess =>
+  spawn(process.execPath, [script], { cwd, stdio: "inherit" });
 
 const children = [
-  run(["--prefix", "backend", "start"]),
-  run(["--prefix", "frontend", "run", "dev"]),
+  spawnNode(
+    path.join(rootDir, "backend", "src", "index.ts"),
+    path.join(rootDir, "backend"),
+  ),
+  spawnNode(viteBin, path.join(rootDir, "frontend")),
 ];
 
 let shuttingDown = false;
