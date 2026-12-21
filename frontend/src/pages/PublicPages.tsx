@@ -8,7 +8,16 @@ import {
   ShieldCheck,
   Sun,
 } from "lucide-react";
+import { StudioBackdrop } from "../components/StudioBackdrop";
 import { api, apiCached, getErrorMessage, setToken } from "../lib/api";
+import {
+  firebaseRegisterWithEmail,
+  firebaseSendPasswordReset,
+  firebaseSignInWithEmail,
+  firebaseSignInWithGoogle,
+  isFirebaseConfigured,
+  isFirebaseCredentialMiss,
+} from "../lib/firebase";
 import type { PublicSummary, Theme } from "../types";
 
 export type PublicView =
@@ -17,6 +26,80 @@ export type PublicView =
   | "login"
   | "admin-login"
   | "forgot";
+
+interface FirebaseOnboarding {
+  idToken: string;
+  email: string;
+  fullName: string;
+}
+
+type FirebaseLoginResponse =
+  | { needsOnboarding: false; token: string }
+  | {
+      needsOnboarding: true;
+      firebaseUser: { uid: string; email: string; fullName: string };
+    };
+
+async function exchangeFirebaseIdToken(
+  idToken: string,
+  role: "admin" | "influencer" | undefined,
+  onNeedsOnboarding: (data: FirebaseOnboarding) => void,
+  onAuthSuccess: () => void,
+): Promise<void> {
+  const res = await api<FirebaseLoginResponse>("/api/auth/firebase", {
+    method: "POST",
+    body: JSON.stringify({ idToken, role }),
+  });
+  if (res.needsOnboarding) {
+    onNeedsOnboarding({
+      idToken,
+      email: res.firebaseUser.email,
+      fullName: res.firebaseUser.fullName,
+    });
+    return;
+  }
+  setToken(res.token);
+  onAuthSuccess();
+}
+
+function GoogleSignInButton({
+  disabled,
+  onClick,
+  label = "Continue with Google",
+}: {
+  disabled: boolean;
+  onClick: () => void;
+  label?: string;
+}) {
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={onClick}
+      className="w-full flex items-center justify-center gap-2.5 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+    >
+      <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden="true">
+        <path
+          fill="#4285F4"
+          d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z"
+        />
+        <path
+          fill="#34A853"
+          d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24z"
+        />
+        <path
+          fill="#FBBC05"
+          d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z"
+        />
+        <path
+          fill="#EA4335"
+          d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z"
+        />
+      </svg>
+      {label}
+    </button>
+  );
+}
 
 interface PublicPagesProps {
   view: PublicView;
@@ -41,6 +124,18 @@ export function PublicPages({
     referralRewardRs: 100,
   });
   const [previewUnlocked, setPreviewUnlocked] = useState(true);
+  const [firebaseOnboarding, setFirebaseOnboarding] =
+    useState<FirebaseOnboarding | null>(null);
+
+  const navigate = (next: PublicView) => {
+    if (next !== "register") setFirebaseOnboarding(null);
+    setView(next);
+  };
+
+  const startFirebaseOnboarding = (data: FirebaseOnboarding) => {
+    setFirebaseOnboarding(data);
+    setView("register");
+  };
 
   useEffect(() => {
     apiCached<PublicSummary>("/api/public/summary", 30_000)
@@ -61,48 +156,7 @@ export function PublicPages({
             : "radial-gradient(50% 40% at 50% 0%, rgba(37, 99, 235, 0.09), transparent 70%)",
         }}
       >
-        {/* Subtle live backdrop: vector arcs, faint grid, and slow-drifting particles */}
-        <img
-          src="/hero-bg.svg"
-          alt=""
-          aria-hidden="true"
-          className={`pointer-events-none select-none fixed inset-0 h-full w-full object-cover transition-opacity duration-300 ${
-            isDark ? "opacity-45" : "opacity-20"
-          }`}
-        />
-        <div className="pointer-events-none fixed inset-0 bg-grid-pattern opacity-45" />
-        <div
-          className="pointer-events-none fixed inset-0 overflow-hidden"
-          aria-hidden="true"
-        >
-          {[
-            { l: "12%", t: "18%", s: 3, d: "0s" },
-            { l: "28%", t: "62%", s: 2, d: "-4s" },
-            { l: "44%", t: "24%", s: 2.5, d: "-8s" },
-            { l: "66%", t: "14%", s: 3, d: "-2s" },
-            { l: "78%", t: "52%", s: 2, d: "-11s" },
-            { l: "88%", t: "28%", s: 3, d: "-6s" },
-            { l: "20%", t: "82%", s: 2.5, d: "-9s" },
-            { l: "58%", t: "76%", s: 2, d: "-14s" },
-          ].map((p, idx) => (
-            <span
-              key={idx}
-              className="live-dot"
-              style={{
-                left: p.l,
-                top: p.t,
-                width: p.s,
-                height: p.s,
-                animationDelay: p.d,
-                backgroundColor: isDark
-                  ? idx % 2 === 0
-                    ? "#e2b659"
-                    : "#f8fafc"
-                  : "#2563eb",
-              }}
-            />
-          ))}
-        </div>
+        <StudioBackdrop theme={theme} />
 
         <header
           className="w-full sticky top-0 z-40 border-b backdrop-blur-md"
@@ -449,11 +503,18 @@ export function PublicPages({
   }
 
   if (view === "register") {
-    return <RegisterForm setView={setView} onAuthSuccess={onAuthSuccess} />;
+    return (
+      <RegisterForm
+        setView={navigate}
+        onAuthSuccess={onAuthSuccess}
+        onboarding={firebaseOnboarding}
+        onStartOnboarding={startFirebaseOnboarding}
+      />
+    );
   }
 
   if (view === "forgot") {
-    return <ForgotPasswordForm setView={setView} />;
+    return <ForgotPasswordForm setView={navigate} />;
   }
 
   const role = view === "admin-login" ? "admin" : "influencer";
@@ -461,8 +522,9 @@ export function PublicPages({
     <LoginForm
       key={role}
       role={role}
-      setView={setView}
+      setView={navigate}
       onAuthSuccess={onAuthSuccess}
+      onStartOnboarding={startFirebaseOnboarding}
     />
   );
 }
@@ -470,15 +532,19 @@ export function PublicPages({
 function RegisterForm({
   setView,
   onAuthSuccess,
+  onboarding,
+  onStartOnboarding,
 }: {
   setView: (v: PublicView) => void;
   onAuthSuccess: () => void;
+  onboarding: FirebaseOnboarding | null;
+  onStartOnboarding: (data: FirebaseOnboarding) => void;
 }) {
   const initialRef =
     new URLSearchParams(window.location.search).get("ref") || "";
   const [form, setForm] = useState({
-    fullName: "",
-    email: "",
+    fullName: onboarding?.fullName || "",
+    email: onboarding?.email || "",
     phone: "",
     password: "",
     instagramUsername: "",
@@ -493,20 +559,92 @@ function RegisterForm({
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
+  useEffect(() => {
+    if (!onboarding) return;
+    setForm((f) => ({
+      ...f,
+      email: onboarding.email,
+      fullName: f.fullName || onboarding.fullName,
+    }));
+  }, [onboarding]);
+
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
     setLoading(true);
+    let rollbackFirebase: (() => Promise<void>) | null = null;
     try {
+      const { email, password, ...profileFields } = form;
+      const numericFollowers = Number(form.totalFollowers);
+
+      if (onboarding) {
+        const data = await api<{ token: string }>(
+          "/api/auth/firebase/register",
+          {
+            method: "POST",
+            body: JSON.stringify({
+              idToken: onboarding.idToken,
+              ...profileFields,
+              totalFollowers: numericFollowers,
+            }),
+          },
+        );
+        setToken(data.token);
+        onAuthSuccess();
+        return;
+      }
+
+      if (isFirebaseConfigured) {
+        const fb = await firebaseRegisterWithEmail(
+          email,
+          password,
+          form.fullName,
+        );
+        rollbackFirebase = fb.rollback;
+        const data = await api<{ token: string }>(
+          "/api/auth/firebase/register",
+          {
+            method: "POST",
+            body: JSON.stringify({
+              idToken: fb.idToken,
+              ...profileFields,
+              totalFollowers: numericFollowers,
+            }),
+          },
+        );
+        setToken(data.token);
+        onAuthSuccess();
+        return;
+      }
+
       const data = await api<{ token: string }>("/api/auth/register", {
         method: "POST",
         body: JSON.stringify({
           ...form,
-          totalFollowers: Number(form.totalFollowers),
+          totalFollowers: numericFollowers,
         }),
       });
       setToken(data.token);
       onAuthSuccess();
+    } catch (err) {
+      if (rollbackFirebase) await rollbackFirebase();
+      setError(getErrorMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const continueWithGoogle = async () => {
+    setError("");
+    setLoading(true);
+    try {
+      const idToken = await firebaseSignInWithGoogle();
+      await exchangeFirebaseIdToken(
+        idToken,
+        "influencer",
+        onStartOnboarding,
+        onAuthSuccess,
+      );
     } catch (err) {
       setError(getErrorMessage(err));
     } finally {
@@ -540,6 +678,34 @@ function RegisterForm({
           </button>
         </div>
 
+        {onboarding ? (
+          <div className="mt-4 rounded-lg bg-indigo-50 px-3.5 py-2.5 text-xs text-indigo-900">
+            Signed in with Firebase as <strong>{onboarding.email}</strong>.
+            Complete your creator profile below to enter your dashboard.
+          </div>
+        ) : (
+          <div className="mt-5 space-y-3">
+            <GoogleSignInButton
+              disabled={loading}
+              onClick={() => void continueWithGoogle()}
+              label="Sign up with Google"
+            />
+            {!isFirebaseConfigured && (
+              <p className="text-[11px] text-slate-500 text-center">
+                Add <code className="font-mono">VITE_FIREBASE_*</code> and{" "}
+                <code className="font-mono">FIREBASE_PROJECT_ID</code> to{" "}
+                <code className="font-mono">.env</code> to activate Google &amp;
+                Firebase signup.
+              </p>
+            )}
+            <div className="flex items-center gap-3 text-xs text-slate-400">
+              <div className="h-px flex-1 bg-slate-200" />
+              <span>or register with email</span>
+              <div className="h-px flex-1 bg-slate-200" />
+            </div>
+          </div>
+        )}
+
         <form onSubmit={submit} className="mt-6 grid gap-4 sm:grid-cols-2">
           <div>
             <label className="block text-xs font-medium text-slate-600 mb-1">
@@ -560,9 +726,10 @@ function RegisterForm({
             <input
               required
               type="email"
+              disabled={Boolean(onboarding)}
               value={form.email}
               onChange={set("email")}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-60"
               placeholder="kavya@creator.in"
             />
           </div>
@@ -578,19 +745,21 @@ function RegisterForm({
               placeholder="+91 9876543210"
             />
           </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">
-              Password (6+ chars) *
-            </label>
-            <input
-              required
-              minLength={6}
-              type="password"
-              value={form.password}
-              onChange={set("password")}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            />
-          </div>
+          {!onboarding && (
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">
+                Password (6+ chars) *
+              </label>
+              <input
+                required
+                minLength={6}
+                type="password"
+                value={form.password}
+                onChange={set("password")}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+          )}
           <div>
             <label className="block text-xs font-medium text-slate-600 mb-1">
               Instagram Username
@@ -720,10 +889,12 @@ function LoginForm({
   role,
   setView,
   onAuthSuccess,
+  onStartOnboarding,
 }: {
   role: "admin" | "influencer";
   setView: (v: PublicView) => void;
   onAuthSuccess: () => void;
+  onStartOnboarding: (data: FirebaseOnboarding) => void;
 }) {
   const [email, setEmail] = useState(
     role === "admin" ? "admin@influencerhub.in" : "rohan@creator.in",
@@ -739,12 +910,44 @@ function LoginForm({
     setError("");
     setLoading(true);
     try {
+      if (isFirebaseConfigured) {
+        try {
+          const idToken = await firebaseSignInWithEmail(email, password);
+          await exchangeFirebaseIdToken(
+            idToken,
+            role,
+            onStartOnboarding,
+            onAuthSuccess,
+          );
+          return;
+        } catch (fbErr) {
+          if (!isFirebaseCredentialMiss(fbErr)) throw fbErr;
+        }
+      }
       const data = await api<{ token: string }>("/api/auth/login", {
         method: "POST",
         body: JSON.stringify({ email, password, role }),
       });
       setToken(data.token);
       onAuthSuccess();
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const loginWithGoogle = async () => {
+    setError("");
+    setLoading(true);
+    try {
+      const idToken = await firebaseSignInWithGoogle();
+      await exchangeFirebaseIdToken(
+        idToken,
+        role,
+        onStartOnboarding,
+        onAuthSuccess,
+      );
     } catch (err) {
       setError(getErrorMessage(err));
     } finally {
@@ -803,6 +1006,27 @@ function LoginForm({
           >
             {loading ? "Signing in..." : "Sign In"}
           </button>
+          {role === "influencer" && (
+            <>
+              <div className="flex items-center gap-3 text-xs text-slate-400">
+                <div className="h-px flex-1 bg-slate-200" />
+                <span>or</span>
+                <div className="h-px flex-1 bg-slate-200" />
+              </div>
+              <GoogleSignInButton
+                disabled={loading}
+                onClick={() => void loginWithGoogle()}
+              />
+              {!isFirebaseConfigured && (
+                <p className="text-[11px] text-slate-500 text-center">
+                  Firebase / Google login activates once{" "}
+                  <code className="font-mono">VITE_FIREBASE_*</code> keys are
+                  set in <code className="font-mono">.env</code> (demo fallback
+                  is active).
+                </p>
+              )}
+            </>
+          )}
         </form>
 
         <div className="mt-5 border-t border-slate-100 pt-4 text-xs text-slate-500 space-y-2">
@@ -862,6 +1086,7 @@ function ForgotPasswordForm({ setView }: { setView: (v: PublicView) => void }) {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [step, setStep] = useState<1 | 2 | 3>(1);
+  const [useLocalFallback, setUseLocalFallback] = useState(!isFirebaseConfigured);
 
   const requestReset = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -869,6 +1094,12 @@ function ForgotPasswordForm({ setView }: { setView: (v: PublicView) => void }) {
     setMsg("");
     setLoading(true);
     try {
+      if (isFirebaseConfigured && !useLocalFallback) {
+        await firebaseSendPasswordReset(email);
+        setMsg("Password reset email sent via Firebase. Check your inbox.");
+        setStep(3);
+        return;
+      }
       const res = await api<{ message: string; resetToken?: string }>(
         "/api/auth/forgot-password",
         {
@@ -931,8 +1162,23 @@ function ForgotPasswordForm({ setView }: { setView: (v: PublicView) => void }) {
               disabled={loading}
               className="w-full rounded-lg bg-indigo-600 py-2.5 text-sm font-semibold text-white disabled:opacity-50 cursor-pointer"
             >
-              {loading ? "Generating..." : "Generate Reset Token"}
+              {loading
+                ? "Sending..."
+                : isFirebaseConfigured && !useLocalFallback
+                  ? "Send Firebase Reset Email"
+                  : "Generate Reset Token"}
             </button>
+            {isFirebaseConfigured && (
+              <button
+                type="button"
+                onClick={() => setUseLocalFallback((v) => !v)}
+                className="w-full text-xs text-slate-500 hover:underline cursor-pointer"
+              >
+                {useLocalFallback
+                  ? "Use Firebase password reset email instead"
+                  : "Reset local/demo account password instead"}
+              </button>
+            )}
           </form>
         )}
         {step === 2 && (

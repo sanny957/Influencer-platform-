@@ -2,6 +2,7 @@ node_modules/
 data/
 __pycache__/
 *.mp4
+!frontend/public/bg-animation.mp4
 .env
 .env.local
 *.db

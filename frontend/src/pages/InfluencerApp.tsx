@@ -16,6 +16,7 @@ import {
   Trophy,
 } from "lucide-react";
 import { ErrorCard, PageSkeleton, ToastBanner } from "../components/ui";
+import { usePathRoute } from "../hooks/usePathRoute";
 import { useToast } from "../hooks/useToast";
 import { api, getErrorMessage, loadRazorpayScript } from "../lib/api";
 import type {
@@ -34,6 +35,15 @@ type Tab =
   | "referrals"
   | "notifications";
 
+const CREATOR_ROUTES: Record<Tab, string> = {
+  overview: "/creator",
+  opportunities: "/creator/opportunities",
+  campaigns: "/creator/campaigns",
+  subscription: "/creator/subscription",
+  referrals: "/creator/referrals",
+  notifications: "/creator/notifications",
+};
+
 const MEDAL_COLORS: Record<string, string> = {
   BRONZE: "medal-bronze",
   SILVER: "bg-slate-200 text-slate-800 border-slate-400/40",
@@ -49,7 +59,10 @@ export function InfluencerApp({
   theme: Theme;
   onToggleTheme: () => void;
 }) {
-  const [tab, setTab] = useState<Tab>("overview");
+  const [tab, setTab] = usePathRoute<Tab>({
+    routes: CREATOR_ROUTES,
+    defaultValue: "overview",
+  });
   const [dash, setDash] = useState<InfluencerDashboardData | null>(null);
   const [oppsData, setOppsData] = useState<InfluencerOpportunitiesData | null>(
     null,

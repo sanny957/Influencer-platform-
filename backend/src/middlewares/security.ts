@@ -9,16 +9,25 @@ export const helmetMiddleware = helmet({
   contentSecurityPolicy: {
     directives: {
       defaultSrc: ["'self'"],
-      scriptSrc: ["'self'", "https://checkout.razorpay.com"],
+      scriptSrc: [
+        "'self'",
+        "https://checkout.razorpay.com",
+        "https://apis.google.com",
+      ],
       frameSrc: [
         "'self'",
         "https://api.razorpay.com",
         "https://checkout.razorpay.com",
+        "https://*.firebaseapp.com",
+        "https://accounts.google.com",
       ],
       connectSrc: [
         "'self'",
         "https://api.razorpay.com",
         "https://lumberjack.razorpay.com",
+        "https://identitytoolkit.googleapis.com",
+        "https://securetoken.googleapis.com",
+        "https://www.googleapis.com",
       ],
       imgSrc: ["'self'", "data:", "https:"],
       styleSrc: ["'self'", "'unsafe-inline'"],

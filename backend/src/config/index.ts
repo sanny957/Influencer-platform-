@@ -121,6 +121,7 @@ const envSchema = z
     RAZORPAY_KEY_ID: optionalTrimmed,
     RAZORPAY_KEY_SECRET: optionalTrimmed,
     RAZORPAY_WEBHOOK_SECRET: optionalTrimmed,
+    FIREBASE_PROJECT_ID: optionalTrimmed,
     SUBSCRIPTION_PRICE_RS: z.coerce
       .number()
       .int()

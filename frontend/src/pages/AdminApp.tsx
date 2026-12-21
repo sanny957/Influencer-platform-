@@ -13,6 +13,7 @@ import {
   Users,
 } from "lucide-react";
 import { ErrorCard, PageSkeleton, ToastBanner } from "../components/ui";
+import { usePathRoute } from "../hooks/usePathRoute";
 import { useToast } from "../hooks/useToast";
 import { api, apiCached, downloadFile, getErrorMessage } from "../lib/api";
 import { invalidateCache } from "../lib/cache";
@@ -52,6 +53,17 @@ type AdminTab =
   | "referrals"
   | "reports";
 
+const ADMIN_ROUTES: Record<AdminTab, string> = {
+  overview: "/admin",
+  influencers: "/admin/influencers",
+  brands: "/admin/brands",
+  opportunities: "/admin/opportunities",
+  pipeline: "/admin/pipeline",
+  gamification: "/admin/gamification",
+  referrals: "/admin/referrals",
+  reports: "/admin/reports",
+};
+
 const NAV_ITEMS: Array<{
   id: AdminTab;
   label: string;
@@ -83,7 +95,10 @@ export function AdminApp({
   theme: Theme;
   onToggleTheme: () => void;
 }) {
-  const [tab, setTab] = useState<AdminTab>("overview");
+  const [tab, setTab] = usePathRoute<AdminTab>({
+    routes: ADMIN_ROUTES,
+    defaultValue: "overview",
+  });
   const [overview, setOverview] = useState<AdminOverviewData | null>(null);
   const [infData, setInfData] = useState<AdminInfluencersData | null>(null);
   const [brands, setBrands] = useState<BrandItem[]>([]);

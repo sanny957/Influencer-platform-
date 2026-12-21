@@ -8,6 +8,7 @@ import { createApp } from "../src/app.ts";
 import { env, parseEnv } from "../src/config/index.ts";
 import { signToken, verifyToken } from "../src/lib/crypto.ts";
 import { createDb, runMigrations } from "../src/lib/db.ts";
+import { createFirebaseTokenVerifier } from "../src/lib/firebase.ts";
 import { createGracefulShutdown } from "../src/lib/shutdown.ts";
 import { globalErrorHandler } from "../src/middlewares/error.ts";
 import { createOriginValidationMiddleware } from "../src/middlewares/security.ts";
@@ -743,4 +744,187 @@ test("verifyToken rejects invalid alg header, non-positive sub, or unknown role"
     verifyToken(mint({ alg: "HS256", typ: "JWT" }, { sub: 42, role: "superadmin", ver: 0, exp })),
     null,
   );
+});
+
+test("createFirebaseTokenVerifier verifies RS256 signatures, issuer, audience, and expiry", async () => {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: "spki", format: "pem" },
+    privateKeyEncoding: { type: "pkcs8", format: "pem" },
+  });
+  const projectId = "influencer-demo-proj";
+  const verifier = createFirebaseTokenVerifier(projectId, async () => ({
+    kid1: publicKey,
+  }));
+
+  const mintRs256 = (overrides: Record<string, unknown> = {}) => {
+    const now = Math.floor(Date.now() / 1000);
+    const header = Buffer.from(
+      JSON.stringify({ alg: "RS256", kid: "kid1" }),
+    ).toString("base64url");
+    const payload = Buffer.from(
+      JSON.stringify({
+        aud: projectId,
+        iss: `https://securetoken.google.com/${projectId}`,
+        sub: "fb_uid_123",
+        email: "Creator@Example.com",
+        email_verified: true,
+        name: "Test Creator",
+        iat: now - 10,
+        auth_time: now - 10,
+        exp: now + 3600,
+        ...overrides,
+      }),
+    ).toString("base64url");
+    const sig = crypto
+      .sign("RSA-SHA256", Buffer.from(`${header}.${payload}`), privateKey)
+      .toString("base64url");
+    return `${header}.${payload}.${sig}`;
+  };
+
+  const claims = await verifier(mintRs256());
+  assert.equal(claims.uid, "fb_uid_123");
+  assert.equal(claims.email, "creator@example.com");
+  assert.equal(claims.emailVerified, true);
+  assert.equal(claims.name, "Test Creator");
+
+  await assert.rejects(() => verifier(mintRs256({ aud: "other-project" })));
+  await assert.rejects(() =>
+    verifier(mintRs256({ exp: Math.floor(Date.now() / 1000) - 60 })),
+  );
+  const tampered = `${mintRs256().slice(0, -4)}AAAA`;
+  await assert.rejects(() => verifier(tampered));
+
+  const unconfigured = createFirebaseTokenVerifier(null);
+  await assert.rejects(() => unconfigured(mintRs256()), { status: 503 });
+});
+
+test("Firebase Auth onboarding, login, role guard, and unconfigured 503 behavior", async () => {
+  // Default test server has no FIREBASE_PROJECT_ID configured -> 503 on Firebase routes
+  const unconfigured = await req("/api/auth/firebase", {
+    method: "POST",
+    body: { idToken: "dummy.token.value" },
+  });
+  assert.equal(unconfigured.status, 503);
+
+  const { publicKey, privateKey } = crypto.generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: "spki", format: "pem" },
+    privateKeyEncoding: { type: "pkcs8", format: "pem" },
+  });
+  const projectId = "influencer-test-proj";
+  const verifier = createFirebaseTokenVerifier(projectId, async () => ({
+    fbk1: publicKey,
+  }));
+
+  const fbApp = createApp(db, {
+    firebase: { projectId, verifyIdToken: verifier },
+  });
+  const fbServer = fbApp.listen(0);
+  const fbOrigin = `http://127.0.0.1:${(fbServer.address() as AddressInfo).port}`;
+
+  const mintFirebaseJwt = (uid: string, email: string, name: string) => {
+    const now = Math.floor(Date.now() / 1000);
+    const h = Buffer.from(
+      JSON.stringify({ alg: "RS256", kid: "fbk1" }),
+    ).toString("base64url");
+    const p = Buffer.from(
+      JSON.stringify({
+        aud: projectId,
+        iss: `https://securetoken.google.com/${projectId}`,
+        sub: uid,
+        email,
+        email_verified: true,
+        name,
+        iat: now - 5,
+        auth_time: now - 5,
+        exp: now + 3600,
+      }),
+    ).toString("base64url");
+    const s = crypto
+      .sign("RSA-SHA256", Buffer.from(`${h}.${p}`), privateKey)
+      .toString("base64url");
+    return `${h}.${p}.${s}`;
+  };
+
+  try {
+    const newIdToken = mintFirebaseJwt(
+      "fb_new_creator_1",
+      "fbcreator@example.com",
+      "Firebase Creator",
+    );
+
+    // Unknown user trying Admin portal must be rejected
+    const adminReject = await req(
+      "/api/auth/firebase",
+      { method: "POST", body: { idToken: newIdToken, role: "admin" } },
+      fbOrigin,
+    );
+    assert.equal(adminReject.status, 403);
+
+    // New influencer triggers onboarding
+    const onboardRes = await req(
+      "/api/auth/firebase",
+      { method: "POST", body: { idToken: newIdToken, role: "influencer" } },
+      fbOrigin,
+    );
+    assert.equal(onboardRes.status, 200);
+    assert.equal(onboardRes.data.needsOnboarding, true);
+    assert.equal(onboardRes.data.firebaseUser.email, "fbcreator@example.com");
+
+    // Complete influencer onboarding registration
+    const regRes = await req(
+      "/api/auth/firebase/register",
+      {
+        method: "POST",
+        body: {
+          idToken: newIdToken,
+          fullName: "Firebase Creator",
+          phone: "+91 9000012345",
+          niche: "Tech & Gadgets",
+          city: "Mumbai",
+          totalFollowers: 22000,
+        },
+      },
+      fbOrigin,
+    );
+    assert.equal(regRes.status, 201);
+    assert.ok(regRes.data.token);
+
+    // Returned JWT authenticates /api/auth/me
+    const meRes = await req(
+      "/api/auth/me",
+      { token: regRes.data.token },
+      fbOrigin,
+    );
+    assert.equal(meRes.status, 200);
+    assert.equal(meRes.data.user.email, "fbcreator@example.com");
+
+    // Subsequent Firebase sign-in logs right in without onboarding
+    const returningRes = await req(
+      "/api/auth/firebase",
+      { method: "POST", body: { idToken: newIdToken, role: "influencer" } },
+      fbOrigin,
+    );
+    assert.equal(returningRes.status, 200);
+    assert.equal(returningRes.data.needsOnboarding, false);
+    assert.ok(returningRes.data.token);
+
+    // Verified Firebase email links existing local user seamlessly
+    const linkedToken = mintFirebaseJwt(
+      "fb_linked_rohan",
+      "rohan@creator.in",
+      "Rohan Mehta",
+    );
+    const linkedRes = await req(
+      "/api/auth/firebase",
+      { method: "POST", body: { idToken: linkedToken, role: "influencer" } },
+      fbOrigin,
+    );
+    assert.equal(linkedRes.status, 200);
+    assert.equal(linkedRes.data.needsOnboarding, false);
+    assert.equal(linkedRes.data.user.email, "rohan@creator.in");
+  } finally {
+    await new Promise<void>((resolve) => fbServer.close(() => resolve()));
+  }
 });

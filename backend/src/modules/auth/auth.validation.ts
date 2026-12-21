@@ -4,17 +4,9 @@ import {
   trimmedString,
 } from "../../common/validation.ts";
 
-const registerSchema = z.object({
+const influencerProfileFields = {
   fullName: trimmedString("Full name"),
-  email: z
-    .string({ error: "Valid email is required" })
-    .trim()
-    .toLowerCase()
-    .pipe(z.email("Valid email is required")),
   phone: trimmedString("Phone"),
-  password: z
-    .string({ error: "Password must be at least 6 characters" })
-    .min(6, "Password must be at least 6 characters"),
   instagramUsername: optionalTrimmedString,
   youtubeChannel: optionalTrimmedString,
   otherSocials: optionalTrimmedString,
@@ -27,6 +19,28 @@ const registerSchema = z.object({
   city: trimmedString("City"),
   portfolioUrl: optionalTrimmedString,
   referralCode: optionalTrimmedString.transform((v) => v.toUpperCase()),
+};
+
+const registerSchema = z.object({
+  ...influencerProfileFields,
+  email: z
+    .string({ error: "Valid email is required" })
+    .trim()
+    .toLowerCase()
+    .pipe(z.email("Valid email is required")),
+  password: z
+    .string({ error: "Password must be at least 6 characters" })
+    .min(6, "Password must be at least 6 characters"),
+});
+
+const firebaseLoginSchema = z.object({
+  idToken: trimmedString("Firebase ID token"),
+  role: z.enum(["admin", "influencer"]).optional(),
+});
+
+const firebaseRegisterSchema = z.object({
+  idToken: trimmedString("Firebase ID token"),
+  ...influencerProfileFields,
 });
 
 const loginSchema = z.object({
@@ -53,10 +67,15 @@ const resetPasswordSchema = z.object({
 });
 
 export type RegisterInput = z.infer<typeof registerSchema>;
+export type FirebaseRegisterInput = z.infer<typeof firebaseRegisterSchema>;
 
 export const validateRegister = (raw: unknown): RegisterInput =>
   registerSchema.parse(raw ?? {});
 export const validateLogin = (raw: unknown) => loginSchema.parse(raw ?? {});
+export const validateFirebaseLogin = (raw: unknown) =>
+  firebaseLoginSchema.parse(raw ?? {});
+export const validateFirebaseRegister = (raw: unknown): FirebaseRegisterInput =>
+  firebaseRegisterSchema.parse(raw ?? {});
 export const validateForgotPassword = (raw: unknown): string =>
   forgotPasswordSchema.parse(raw ?? {}).email;
 export const validateResetPassword = (raw: unknown) =>

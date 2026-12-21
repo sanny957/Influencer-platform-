@@ -17,8 +17,19 @@ import {
   signToken,
   verifyPassword,
 } from "../../lib/crypto.ts";
-import type { AuthUser, DbClient, UserRole } from "../../types/index.ts";
-import type { RegisterInput } from "./auth.validation.ts";
+import type { FirebaseTokenVerifier } from "../../lib/firebase.ts";
+import type {
+  AuthUser,
+  DbClient,
+  QueryExecutor,
+  UserRole,
+} from "../../types/index.ts";
+import type {
+  FirebaseRegisterInput,
+  RegisterInput,
+} from "./auth.validation.ts";
+
+type InfluencerProfileData = Omit<RegisterInput, "email" | "password">;
 
 function makeReferralCode(name: string): string {
   const prefix =
@@ -29,80 +40,207 @@ function makeReferralCode(name: string): string {
   return `${prefix}${crypto.randomBytes(2).toString("hex").toUpperCase()}`;
 }
 
+async function createInfluencerRecords(
+  tx: QueryExecutor,
+  params: {
+    email: string;
+    passwordHash: string;
+    firebaseUid: string | null;
+    profile: InfluencerProfileData;
+    auditAction: string;
+  },
+) {
+  const { email, passwordHash, firebaseUid, profile, auditAction } = params;
+  const { rows: existing } = await tx.query<{ id: number }>(
+    firebaseUid
+      ? "SELECT id FROM users WHERE firebase_uid = $1 OR email = $2"
+      : "SELECT id FROM users WHERE email = $1",
+    firebaseUid ? [firebaseUid, email] : [email],
+  );
+  if (existing.length > 0) throw conflict("Email already registered");
+
+  let referrerId: number | null = null;
+  if (profile.referralCode) {
+    const { rows: refRows } = await tx.query<{ user_id: number }>(
+      "SELECT user_id FROM influencer_profiles WHERE referral_code = $1",
+      [profile.referralCode],
+    );
+    referrerId = refRows[0]?.user_id ?? null;
+  }
+
+  const { rows: userRows } = await tx.query<
+    AuthUser & { token_version: number }
+  >(
+    "INSERT INTO users (email, password_hash, role, firebase_uid) VALUES ($1, $2, 'influencer', $3) RETURNING id, email, role, status, token_version",
+    [email, passwordHash, firebaseUid],
+  );
+  const { token_version: tokenVersion, ...user } = userRows[0];
+  if (referrerId === user.id) referrerId = null;
+
+  const ownCode = makeReferralCode(profile.fullName);
+  await tx.query(
+    `INSERT INTO influencer_profiles
+      (user_id, full_name, phone, instagram_username, youtube_channel, other_socials, total_followers, niche, city, portfolio_url, referral_code, referred_by_user_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+    [
+      user.id,
+      profile.fullName,
+      profile.phone,
+      profile.instagramUsername,
+      profile.youtubeChannel,
+      profile.otherSocials,
+      profile.totalFollowers,
+      profile.niche,
+      profile.city,
+      profile.portfolioUrl,
+      ownCode,
+      referrerId,
+    ],
+  );
+  await tx.query(
+    "INSERT INTO scorecards (user_id, total_points, current_medal_code) VALUES ($1, 0, 'BRONZE')",
+    [user.id],
+  );
+  if (referrerId) {
+    await tx.query(
+      "INSERT INTO referrals (referrer_user_id, referred_user_id, referral_code, status) VALUES ($1, $2, $3, 'pending')",
+      [referrerId, user.id, profile.referralCode],
+    );
+  }
+
+  await notifyAdmins(
+    tx,
+    "new_registration",
+    "New Influencer Registered",
+    `${profile.fullName} (${email}) joined the platform.`,
+  );
+  await logAudit(tx, user.id, auditAction, "user", user.id, email);
+  return { user, tokenVersion, ownCode };
+}
+
 export async function registerInfluencer(db: DbClient, input: RegisterInput) {
-  const { user, tokenVersion, ownCode } = await db.transaction(async (tx) => {
-    const { rows: existing } = await tx.query<{ id: number }>(
-      "SELECT id FROM users WHERE email = $1",
-      [input.email],
-    );
-    if (existing.length > 0) throw conflict("Email already registered");
+  const passwordHash = await hashPassword(input.password);
+  const { user, tokenVersion, ownCode } = await db.transaction((tx) =>
+    createInfluencerRecords(tx, {
+      email: input.email,
+      passwordHash,
+      firebaseUid: null,
+      profile: input,
+      auditAction: "influencer_registered",
+    }),
+  );
 
-    let referrerId: number | null = null;
-    if (input.referralCode) {
-      const { rows: refRows } = await tx.query<{ user_id: number }>(
-        "SELECT user_id FROM influencer_profiles WHERE referral_code = $1",
-        [input.referralCode],
-      );
-      referrerId = refRows[0]?.user_id ?? null;
-    }
+  return {
+    token: signToken({ sub: user.id, role: user.role, ver: tokenVersion }),
+    user: { ...user, fullName: input.fullName, referralCode: ownCode },
+  };
+}
 
-    const passwordHash = await hashPassword(input.password);
-    const { rows: userRows } = await tx.query<
-      AuthUser & { token_version: number }
+/**
+ * Authenticates an existing user via a verified Firebase ID token, or returns
+ * `needsOnboarding: true` for new influencers completing social profile setup.
+ */
+export async function loginWithFirebase(
+  db: DbClient,
+  verifyFirebaseToken: FirebaseTokenVerifier,
+  idToken: string,
+  role?: UserRole,
+) {
+  const claims = await verifyFirebaseToken(idToken);
+  const { rows: byUid } = await db.query<
+    AuthUser & { firebase_uid: string | null; token_version: number }
+  >(
+    "SELECT id, email, role, status, firebase_uid, token_version FROM users WHERE firebase_uid = $1",
+    [claims.uid],
+  );
+  let user = byUid[0];
+
+  if (!user) {
+    const { rows: byEmail } = await db.query<
+      AuthUser & { firebase_uid: string | null; token_version: number }
     >(
-      "INSERT INTO users (email, password_hash, role) VALUES ($1, $2, 'influencer') RETURNING id, email, role, status, token_version",
-      [input.email, passwordHash],
+      "SELECT id, email, role, status, firebase_uid, token_version FROM users WHERE email = $1",
+      [claims.email],
     );
-    const { token_version: ver, ...created } = userRows[0];
-    if (referrerId === created.id) referrerId = null;
+    if (byEmail[0]) {
+      if (!claims.emailVerified) {
+        throw forbidden(
+          "Please verify your email address in Firebase before linking this account.",
+        );
+      }
+      user = byEmail[0];
+    }
+  }
 
-    const code = makeReferralCode(input.fullName);
-    await tx.query(
-      `INSERT INTO influencer_profiles
-        (user_id, full_name, phone, instagram_username, youtube_channel, other_socials, total_followers, niche, city, portfolio_url, referral_code, referred_by_user_id)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
-      [
-        created.id,
-        input.fullName,
-        input.phone,
-        input.instagramUsername,
-        input.youtubeChannel,
-        input.otherSocials,
-        input.totalFollowers,
-        input.niche,
-        input.city,
-        input.portfolioUrl,
-        code,
-        referrerId,
-      ],
-    );
-    await tx.query(
-      "INSERT INTO scorecards (user_id, total_points, current_medal_code) VALUES ($1, 0, 'BRONZE')",
-      [created.id],
-    );
-    if (referrerId) {
-      await tx.query(
-        "INSERT INTO referrals (referrer_user_id, referred_user_id, referral_code, status) VALUES ($1, $2, $3, 'pending')",
-        [referrerId, created.id, input.referralCode],
+  if (!user) {
+    if (role === "admin") {
+      throw forbidden(
+        "Admin accounts must be pre-provisioned by an administrator.",
       );
     }
+    return {
+      needsOnboarding: true as const,
+      firebaseUser: {
+        uid: claims.uid,
+        email: claims.email,
+        fullName: claims.name,
+        emailVerified: claims.emailVerified,
+      },
+    };
+  }
 
-    await notifyAdmins(
-      tx,
-      "new_registration",
-      "New Influencer Registered",
-      `${input.fullName} (${input.email}) joined the platform.`,
-    );
-    await logAudit(
-      tx,
-      created.id,
-      "influencer_registered",
-      "user",
-      created.id,
-      input.email,
-    );
-    return { user: created, tokenVersion: ver, ownCode: code };
-  });
+  if (user.firebase_uid && user.firebase_uid !== claims.uid) {
+    throw conflict("Email is already linked to another Firebase account");
+  }
+  if (!user.firebase_uid) {
+    await db.query("UPDATE users SET firebase_uid = $1 WHERE id = $2", [
+      claims.uid,
+      user.id,
+    ]);
+  }
+  if (role && user.role !== role) {
+    throw forbidden(`Please use the ${user.role} login portal`);
+  }
+  if (user.status !== "active") {
+    throw forbidden("Your account is suspended. Contact admin.");
+  }
+
+  await logAudit(db, user.id, "firebase_login", "user", user.id, user.role);
+  return {
+    needsOnboarding: false as const,
+    token: signToken({
+      sub: user.id,
+      role: user.role,
+      ver: user.token_version,
+    }),
+    user: {
+      id: user.id,
+      email: user.email,
+      role: user.role,
+      status: user.status,
+    },
+  };
+}
+
+/** Completes registration for a Firebase-authenticated creator with profile & referral details. */
+export async function registerFirebaseInfluencer(
+  db: DbClient,
+  verifyFirebaseToken: FirebaseTokenVerifier,
+  input: FirebaseRegisterInput,
+) {
+  const claims = await verifyFirebaseToken(input.idToken);
+  const passwordHash = await hashPassword(
+    crypto.randomBytes(24).toString("hex"),
+  );
+  const { user, tokenVersion, ownCode } = await db.transaction((tx) =>
+    createInfluencerRecords(tx, {
+      email: claims.email,
+      passwordHash,
+      firebaseUid: claims.uid,
+      profile: input,
+      auditAction: "firebase_influencer_registered",
+    }),
+  );
 
   return {
     token: signToken({ sub: user.id, role: user.role, ver: tokenVersion }),

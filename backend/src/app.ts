@@ -8,13 +8,17 @@ import {
   env,
   type RazorpayConfig,
 } from "./config/index.ts";
+import {
+  createFirebaseTokenVerifier,
+  type FirebaseTokenVerifier,
+} from "./lib/firebase.ts";
 import { makeAuthMiddleware } from "./middlewares/auth.ts";
 import { globalErrorHandler } from "./middlewares/error.ts";
 import { requestLogger } from "./middlewares/logger.ts";
 import { notFoundHandler } from "./middlewares/not-found.ts";
 import {
-  apiRateLimiter,
   corsMiddleware,
+  createApiRateLimiter,
   helmetMiddleware,
   originValidationMiddleware,
 } from "./middlewares/security.ts";
@@ -30,6 +34,10 @@ const DIST_DIR = path.resolve(__dirname, "../../frontend/dist");
 
 export interface CreateAppOptions {
   razorpay?: Partial<RazorpayConfig>;
+  firebase?: {
+    projectId?: string | null;
+    verifyIdToken?: FirebaseTokenVerifier;
+  };
 }
 
 export function createApp(
@@ -54,7 +62,7 @@ export function createApp(
   app.use(corsMiddleware);
   app.use(requestLogger);
   app.use("/api", originValidationMiddleware);
-  app.use("/api", apiRateLimiter);
+  app.use("/api", createApiRateLimiter());
 
   app.use(
     express.json({
@@ -96,8 +104,16 @@ export function createApp(
     }
   });
 
+  const verifyFirebaseToken =
+    options.firebase?.verifyIdToken ??
+    createFirebaseTokenVerifier(
+      options.firebase?.projectId !== undefined
+        ? options.firebase.projectId
+        : env.FIREBASE_PROJECT_ID,
+    );
+
   const requireAuth = makeAuthMiddleware(db);
-  app.use("/api/auth", createAuthRoutes(db, requireAuth));
+  app.use("/api/auth", createAuthRoutes(db, requireAuth, verifyFirebaseToken));
   app.use(
     "/api/subscriptions",
     createSubscriptionsRoutes(db, requireAuth, razorpay),

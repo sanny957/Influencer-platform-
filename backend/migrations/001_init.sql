@@ -7,10 +7,13 @@ CREATE TABLE IF NOT EXISTS users (
   reset_token TEXT,
   reset_token_expires_at TIMESTAMPTZ,
   token_version INTEGER NOT NULL DEFAULT 0,
+  firebase_uid TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS firebase_uid TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_firebase_uid ON users(firebase_uid) WHERE firebase_uid IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS influencer_profiles (
   id SERIAL PRIMARY KEY,

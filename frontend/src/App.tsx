@@ -1,7 +1,9 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { PageSkeleton } from "./components/ui";
+import { usePathRoute } from "./hooks/usePathRoute";
 import { useTheme } from "./hooks/useTheme";
 import { api, getToken, setToken, setUnauthorizedHandler } from "./lib/api";
+import { firebaseSignOut } from "./lib/firebase";
 import { PublicPages, type PublicView } from "./pages/PublicPages";
 import type { UserRole } from "./types";
 
@@ -9,15 +11,27 @@ import type { UserRole } from "./types";
 const AdminApp = lazy(() => import("./pages/AdminApp"));
 const InfluencerApp = lazy(() => import("./pages/InfluencerApp"));
 
+const PUBLIC_ROUTES: Record<PublicView, string> = {
+  landing: "/",
+  login: "/login",
+  register: "/register",
+  "admin-login": "/admin-login",
+  forgot: "/forgot",
+};
+
+const getReferralInitialView = (): PublicView | null =>
+  new URLSearchParams(window.location.search).get("ref") ? "register" : null;
+
 export default function App() {
   const [role, setRole] = useState<UserRole | null>(null);
   const [checking, setChecking] = useState(true);
   const { theme, toggleTheme } = useTheme();
-  const [publicView, setPublicView] = useState<PublicView>(() =>
-    new URLSearchParams(window.location.search).get("ref")
-      ? "register"
-      : "landing",
-  );
+  const [publicView, navigatePublic] = usePathRoute<PublicView>({
+    routes: PUBLIC_ROUTES,
+    defaultValue: "landing",
+    enabled: !checking && role === null,
+    initialOverride: getReferralInitialView,
+  });
 
   const hydrateSession = useCallback(async () => {
     if (!getToken()) {
@@ -49,18 +63,21 @@ export default function App() {
     setUnauthorizedHandler(() => {
       setToken(null);
       setRole(null);
-      setPublicView("login");
+      navigatePublic("login", { replace: true });
     });
     void hydrateSession();
     return () => setUnauthorizedHandler(null);
-  }, [hydrateSession]);
+  }, [hydrateSession, navigatePublic]);
 
   const logout = useCallback(async () => {
-    await api("/api/auth/logout", { method: "POST" }).catch(() => {});
+    await Promise.allSettled([
+      api("/api/auth/logout", { method: "POST" }),
+      firebaseSignOut(),
+    ]);
     setToken(null);
     setRole(null);
-    setPublicView("landing");
-  }, []);
+    navigatePublic("landing", { replace: true });
+  }, [navigatePublic]);
 
   if (checking) {
     return (
@@ -102,7 +119,7 @@ export default function App() {
   return (
     <PublicPages
       view={publicView}
-      setView={setPublicView}
+      setView={navigatePublic}
       onAuthSuccess={hydrateSession}
       theme={theme}
       onToggleTheme={toggleTheme}

@@ -1,15 +1,20 @@
 import { Router, type RequestHandler } from "express";
-import { authRateLimiter } from "../../middlewares/security.ts";
+import type { FirebaseTokenVerifier } from "../../lib/firebase.ts";
+import { createAuthRateLimiter } from "../../middlewares/security.ts";
 import type { DbClient } from "../../types/index.ts";
 import {
   getSessionProfile,
   issuePasswordReset,
   loginUser,
+  loginWithFirebase,
   logoutUser,
+  registerFirebaseInfluencer,
   registerInfluencer,
   resetPassword,
 } from "./auth.service.ts";
 import {
+  validateFirebaseLogin,
+  validateFirebaseRegister,
   validateForgotPassword,
   validateLogin,
   validateRegister,
@@ -19,6 +24,8 @@ import {
 export function createAuthRoutes(
   db: DbClient,
   requireAuth: RequestHandler,
+  verifyFirebaseToken: FirebaseTokenVerifier,
+  authRateLimiter: RequestHandler = createAuthRateLimiter(),
 ): Router {
   const router = Router();
 
@@ -31,6 +38,23 @@ export function createAuthRoutes(
   router.post("/login", authRateLimiter, async (req, res) => {
     const { email, password, role } = validateLogin(req.body);
     res.json(await loginUser(db, email, password, role));
+  });
+
+  router.post("/firebase", authRateLimiter, async (req, res) => {
+    const { idToken, role } = validateFirebaseLogin(req.body);
+    res.json(await loginWithFirebase(db, verifyFirebaseToken, idToken, role));
+  });
+
+  router.post("/firebase/register", authRateLimiter, async (req, res) => {
+    res
+      .status(201)
+      .json(
+        await registerFirebaseInfluencer(
+          db,
+          verifyFirebaseToken,
+          validateFirebaseRegister(req.body),
+        ),
+      );
   });
 
   router.post("/forgot-password", authRateLimiter, async (req, res) => {
