@@ -109,5 +109,3 @@ export function createAuthRateLimiter(limit = 20): RequestHandler {
 
 export const corsMiddleware = cors(buildCorsOptions());
 export const originValidationMiddleware = createOriginValidationMiddleware();
-export const apiRateLimiter = createApiRateLimiter();
-export const authRateLimiter = createAuthRateLimiter();

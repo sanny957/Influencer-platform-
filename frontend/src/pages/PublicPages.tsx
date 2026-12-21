@@ -576,54 +576,37 @@ function RegisterForm({
     try {
       const { email, password, ...profileFields } = form;
       const numericFollowers = Number(form.totalFollowers);
+      let data: { token: string };
 
-      if (onboarding) {
-        const data = await api<{ token: string }>(
-          "/api/auth/firebase/register",
-          {
-            method: "POST",
-            body: JSON.stringify({
-              idToken: onboarding.idToken,
-              ...profileFields,
-              totalFollowers: numericFollowers,
-            }),
-          },
-        );
-        setToken(data.token);
-        onAuthSuccess();
-        return;
+      if (onboarding || isFirebaseConfigured) {
+        let idToken = onboarding?.idToken;
+        if (!idToken) {
+          const fb = await firebaseRegisterWithEmail(
+            email,
+            password,
+            form.fullName,
+          );
+          rollbackFirebase = fb.rollback;
+          idToken = fb.idToken;
+        }
+        data = await api<{ token: string }>("/api/auth/firebase/register", {
+          method: "POST",
+          body: JSON.stringify({
+            idToken,
+            ...profileFields,
+            totalFollowers: numericFollowers,
+          }),
+        });
+      } else {
+        data = await api<{ token: string }>("/api/auth/register", {
+          method: "POST",
+          body: JSON.stringify({
+            ...form,
+            totalFollowers: numericFollowers,
+          }),
+        });
       }
 
-      if (isFirebaseConfigured) {
-        const fb = await firebaseRegisterWithEmail(
-          email,
-          password,
-          form.fullName,
-        );
-        rollbackFirebase = fb.rollback;
-        const data = await api<{ token: string }>(
-          "/api/auth/firebase/register",
-          {
-            method: "POST",
-            body: JSON.stringify({
-              idToken: fb.idToken,
-              ...profileFields,
-              totalFollowers: numericFollowers,
-            }),
-          },
-        );
-        setToken(data.token);
-        onAuthSuccess();
-        return;
-      }
-
-      const data = await api<{ token: string }>("/api/auth/register", {
-        method: "POST",
-        body: JSON.stringify({
-          ...form,
-          totalFollowers: numericFollowers,
-        }),
-      });
       setToken(data.token);
       onAuthSuccess();
     } catch (err) {
@@ -686,7 +669,7 @@ function RegisterForm({
         ) : (
           <div className="mt-5 space-y-3">
             <GoogleSignInButton
-              disabled={loading}
+              disabled={loading || !isFirebaseConfigured}
               onClick={() => void continueWithGoogle()}
               label="Sign up with Google"
             />
@@ -1014,7 +997,7 @@ function LoginForm({
                 <div className="h-px flex-1 bg-slate-200" />
               </div>
               <GoogleSignInButton
-                disabled={loading}
+                disabled={loading || !isFirebaseConfigured}
                 onClick={() => void loginWithGoogle()}
               />
               {!isFirebaseConfigured && (

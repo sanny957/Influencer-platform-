@@ -40,6 +40,27 @@ function makeReferralCode(name: string): string {
   return `${prefix}${crypto.randomBytes(2).toString("hex").toUpperCase()}`;
 }
 
+function assertLoginAllowed(user: AuthUser, role?: UserRole): void {
+  if (role && user.role !== role) {
+    throw forbidden(`Please use the ${user.role} login portal`);
+  }
+  if (user.status !== "active") {
+    throw forbidden("Your account is suspended. Contact admin.");
+  }
+}
+
+function issueAuthResponse(user: AuthUser, tokenVersion: number) {
+  return {
+    token: signToken({ sub: user.id, role: user.role, ver: tokenVersion }),
+    user: {
+      id: user.id,
+      email: user.email,
+      role: user.role,
+      status: user.status,
+    },
+  };
+}
+
 async function createInfluencerRecords(
   tx: QueryExecutor,
   params: {
@@ -51,13 +72,24 @@ async function createInfluencerRecords(
   },
 ) {
   const { email, passwordHash, firebaseUid, profile, auditAction } = params;
-  const { rows: existing } = await tx.query<{ id: number }>(
+  const { rows: existing } = await tx.query<{
+    id: number;
+    firebase_uid: string | null;
+  }>(
     firebaseUid
-      ? "SELECT id FROM users WHERE firebase_uid = $1 OR email = $2"
-      : "SELECT id FROM users WHERE email = $1",
+      ? "SELECT id, firebase_uid FROM users WHERE firebase_uid = $1 OR email = $2"
+      : "SELECT id, firebase_uid FROM users WHERE email = $1",
     firebaseUid ? [firebaseUid, email] : [email],
   );
-  if (existing.length > 0) throw conflict("Email already registered");
+  if (existing.length > 0) {
+    const uidMatch =
+      firebaseUid && existing.some((r) => r.firebase_uid === firebaseUid);
+    throw conflict(
+      uidMatch
+        ? "Firebase account already registered"
+        : "Email already registered",
+    );
+  }
 
   let referrerId: number | null = null;
   if (profile.referralCode) {
@@ -147,30 +179,14 @@ export async function loginWithFirebase(
   role?: UserRole,
 ) {
   const claims = await verifyFirebaseToken(idToken);
-  const { rows: byUid } = await db.query<
+  const { rows } = await db.query<
     AuthUser & { firebase_uid: string | null; token_version: number }
   >(
-    "SELECT id, email, role, status, firebase_uid, token_version FROM users WHERE firebase_uid = $1",
-    [claims.uid],
+    "SELECT id, email, role, status, firebase_uid, token_version FROM users WHERE firebase_uid = $1 OR email = $2",
+    [claims.uid, claims.email],
   );
-  let user = byUid[0];
-
-  if (!user) {
-    const { rows: byEmail } = await db.query<
-      AuthUser & { firebase_uid: string | null; token_version: number }
-    >(
-      "SELECT id, email, role, status, firebase_uid, token_version FROM users WHERE email = $1",
-      [claims.email],
-    );
-    if (byEmail[0]) {
-      if (!claims.emailVerified) {
-        throw forbidden(
-          "Please verify your email address in Firebase before linking this account.",
-        );
-      }
-      user = byEmail[0];
-    }
-  }
+  const matchedByUid = rows.find((r) => r.firebase_uid === claims.uid);
+  const user = matchedByUid ?? rows[0];
 
   if (!user) {
     if (role === "admin") {
@@ -189,36 +205,31 @@ export async function loginWithFirebase(
     };
   }
 
+  if (!matchedByUid && !claims.emailVerified) {
+    throw forbidden(
+      "Please verify your email address in Firebase before linking this account.",
+    );
+  }
   if (user.firebase_uid && user.firebase_uid !== claims.uid) {
     throw conflict("Email is already linked to another Firebase account");
   }
+
+  assertLoginAllowed(user, role);
+
   if (!user.firebase_uid) {
-    await db.query("UPDATE users SET firebase_uid = $1 WHERE id = $2", [
-      claims.uid,
-      user.id,
-    ]);
-  }
-  if (role && user.role !== role) {
-    throw forbidden(`Please use the ${user.role} login portal`);
-  }
-  if (user.status !== "active") {
-    throw forbidden("Your account is suspended. Contact admin.");
+    const { rows: linked } = await db.query<{ id: number }>(
+      "UPDATE users SET firebase_uid = $1 WHERE id = $2 AND firebase_uid IS NULL RETURNING id",
+      [claims.uid, user.id],
+    );
+    if (!linked[0]) {
+      throw conflict("Email is already linked to another Firebase account");
+    }
   }
 
   await logAudit(db, user.id, "firebase_login", "user", user.id, user.role);
   return {
     needsOnboarding: false as const,
-    token: signToken({
-      sub: user.id,
-      role: user.role,
-      ver: user.token_version,
-    }),
-    user: {
-      id: user.id,
-      email: user.email,
-      role: user.role,
-      status: user.status,
-    },
+    ...issueAuthResponse(user, user.token_version),
   };
 }
 
@@ -264,25 +275,10 @@ export async function loginUser(
   if (!user || !(await verifyPassword(password, user.password_hash))) {
     throw unauthorized("Invalid email or password");
   }
-  if (role && user.role !== role)
-    throw forbidden(`Please use the ${user.role} login portal`);
-  if (user.status !== "active")
-    throw forbidden("Your account is suspended. Contact admin.");
+  assertLoginAllowed(user, role);
 
   await logAudit(db, user.id, "user_login", "user", user.id, user.role);
-  return {
-    token: signToken({
-      sub: user.id,
-      role: user.role,
-      ver: user.token_version,
-    }),
-    user: {
-      id: user.id,
-      email: user.email,
-      role: user.role,
-      status: user.status,
-    },
-  };
+  return issueAuthResponse(user, user.token_version);
 }
 
 export async function issuePasswordReset(db: DbClient, email: string) {

@@ -3,6 +3,7 @@ import { HttpError, unauthorized } from "../common/errors.ts";
 
 const GOOGLE_CERTS_URL =
   "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com";
+const MIN_REFRESH_INTERVAL_MS = 30_000;
 
 export interface FirebaseTokenClaims {
   uid: string;
@@ -19,6 +20,8 @@ type CertsLoader = () => Promise<Record<string, string>>;
 
 let cachedCerts: Record<string, string> | null = null;
 let cachedCertsExpiresAt = 0;
+let lastFetchAt = 0;
+let certsInFlight: Promise<Record<string, string>> | null = null;
 
 function parseMaxAgeMs(cacheControl: string | null): number {
   const match = cacheControl?.match(/max-age=(\d+)/i);
@@ -26,28 +29,51 @@ function parseMaxAgeMs(cacheControl: string | null): number {
   return Math.max(seconds, 60) * 1000;
 }
 
-async function fetchGoogleCerts(forceRefresh = false): Promise<Record<string, string>> {
+async function fetchGoogleCerts(
+  forceRefresh = false,
+): Promise<Record<string, string>> {
   const now = Date.now();
   if (!forceRefresh && cachedCerts && now < cachedCertsExpiresAt) {
     return cachedCerts;
   }
-  const resp = await fetch(GOOGLE_CERTS_URL, {
-    signal: AbortSignal.timeout(10_000),
-  });
-  if (!resp.ok) {
-    throw new HttpError(502, "Failed to fetch Firebase signing certificates");
+  if (
+    forceRefresh &&
+    cachedCerts &&
+    now - lastFetchAt < MIN_REFRESH_INTERVAL_MS
+  ) {
+    return cachedCerts;
   }
-  const certs = (await resp.json()) as Record<string, string>;
-  cachedCerts = certs;
-  cachedCertsExpiresAt = now + parseMaxAgeMs(resp.headers.get("cache-control"));
-  return certs;
+  if (certsInFlight) return certsInFlight;
+
+  certsInFlight = (async () => {
+    const resp = await fetch(GOOGLE_CERTS_URL, {
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!resp.ok) {
+      throw new HttpError(502, "Failed to fetch Firebase signing certificates");
+    }
+    const raw: unknown = await resp.json();
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new HttpError(502, "Invalid Firebase signing certificate response");
+    }
+    const certs = raw as Record<string, string>;
+    cachedCerts = certs;
+    lastFetchAt = Date.now();
+    cachedCertsExpiresAt =
+      lastFetchAt + parseMaxAgeMs(resp.headers.get("cache-control"));
+    return certs;
+  })().finally(() => {
+    certsInFlight = null;
+  });
+
+  return certsInFlight;
 }
 
 function decodeJwtPart<T>(segment: string): T {
   const parsed: unknown = JSON.parse(
     Buffer.from(segment, "base64url").toString("utf8"),
   );
-  if (!parsed || typeof parsed !== "object") {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error("Invalid JWT segment");
   }
   return parsed as T;
@@ -77,7 +103,7 @@ export function createFirebaseTokenVerifier(
     }
     const [headerB64, payloadB64, signatureB64] = parts;
 
-    let header: { alg?: unknown; kid?: unknown };
+    let header: { alg?: unknown; typ?: unknown; kid?: unknown };
     let payload: Record<string, unknown>;
     try {
       header = decodeJwtPart(headerB64);
@@ -88,6 +114,7 @@ export function createFirebaseTokenVerifier(
 
     if (
       header.alg !== "RS256" ||
+      (header.typ !== undefined && header.typ !== "JWT") ||
       typeof header.kid !== "string" ||
       !header.kid
     ) {
@@ -102,38 +129,49 @@ export function createFirebaseTokenVerifier(
       typeof payload.sub !== "string" ||
       payload.sub.length === 0 ||
       payload.sub.length > 128 ||
-      typeof payload.exp !== "number" ||
-      payload.exp <= nowSec ||
-      typeof payload.iat !== "number" ||
-      payload.iat > nowSec + 300 ||
-      typeof payload.auth_time !== "number" ||
-      payload.auth_time > nowSec + 300
+      !Number.isFinite(payload.exp) ||
+      (payload.exp as number) <= nowSec ||
+      !Number.isFinite(payload.iat) ||
+      (payload.iat as number) > nowSec + 300 ||
+      !Number.isFinite(payload.auth_time) ||
+      (payload.auth_time as number) > nowSec + 300
     ) {
       throw unauthorized("Invalid or expired Firebase ID token");
     }
 
     let certs = await (certsLoader ? certsLoader() : fetchGoogleCerts(false));
-    let certPem = certs[header.kid];
+    let certPem = Object.hasOwn(certs, header.kid)
+      ? certs[header.kid]
+      : undefined;
     if (!certPem && !certsLoader) {
       certs = await fetchGoogleCerts(true);
-      certPem = certs[header.kid];
+      certPem = Object.hasOwn(certs, header.kid)
+        ? certs[header.kid]
+        : undefined;
     }
-    if (!certPem) {
+    if (typeof certPem !== "string" || !certPem) {
       throw unauthorized("Unknown Firebase signing key");
     }
 
-    const sigValid = crypto.verify(
-      "RSA-SHA256",
-      Buffer.from(`${headerB64}.${payloadB64}`),
-      certPem,
-      Buffer.from(signatureB64, "base64url"),
-    );
+    let sigValid = false;
+    try {
+      sigValid = crypto.verify(
+        "RSA-SHA256",
+        Buffer.from(`${headerB64}.${payloadB64}`),
+        certPem,
+        Buffer.from(signatureB64, "base64url"),
+      );
+    } catch {
+      sigValid = false;
+    }
     if (!sigValid) {
       throw unauthorized("Invalid Firebase ID token signature");
     }
 
     const email =
-      typeof payload.email === "string" ? payload.email.trim().toLowerCase() : "";
+      typeof payload.email === "string"
+        ? payload.email.trim().toLowerCase()
+        : "";
     if (!email) {
       throw unauthorized("Firebase account must include an email address");
     }

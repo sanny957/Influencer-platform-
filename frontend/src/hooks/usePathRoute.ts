@@ -21,7 +21,10 @@ export function usePathRoute<T extends string>({
   defaultValue,
   enabled = true,
   initialOverride,
-}: UsePathRouteOptions<T>): [T, (next: T, opts?: { replace?: boolean }) => void] {
+}: UsePathRouteOptions<T>): [
+  T,
+  (next: T, opts?: { replace?: boolean; force?: boolean }) => void,
+] {
   const pathToValue = useMemo(() => {
     const map = new Map<string, T>();
     for (const [val, path] of Object.entries(routes) as Array<[T, string]>) {
@@ -45,7 +48,7 @@ export function usePathRoute<T extends string>({
     const matched = pathToValue.get(currentNorm);
     const nextVal = initialOverride?.() ?? matched ?? defaultValue;
     setValue(nextVal);
-    if (!matched) {
+    if (!matched || normalizePath(routes[nextVal]) !== currentNorm) {
       const target = `${routes[nextVal]}${window.location.search}${window.location.hash}`;
       window.history.replaceState(null, "", target);
     }
@@ -62,9 +65,9 @@ export function usePathRoute<T extends string>({
   }, [enabled, pathToValue]);
 
   const navigate = useCallback(
-    (next: T, opts?: { replace?: boolean }) => {
+    (next: T, opts?: { replace?: boolean; force?: boolean }) => {
       setValue(next);
-      if (!enabled) return;
+      if (!enabled && !opts?.force) return;
       const targetPath = normalizePath(routes[next]);
       const currentPath = normalizePath(window.location.pathname);
       if (targetPath === currentPath) return;

@@ -29,7 +29,10 @@ async function getFirebaseAuth(): Promise<Auth> {
       const app =
         getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
       return getAuth(app);
-    })();
+    })().catch((err) => {
+      authPromise = null;
+      throw err;
+    });
   }
   return authPromise;
 }
@@ -104,7 +107,7 @@ export async function firebaseSendPasswordReset(email: string): Promise<void> {
 }
 
 export async function firebaseSignOut(): Promise<void> {
-  if (!isFirebaseConfigured) return;
+  if (!isFirebaseConfigured || !authPromise) return;
   const [auth, { signOut }] = await Promise.all([
     getFirebaseAuth(),
     import("firebase/auth"),

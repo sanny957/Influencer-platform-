@@ -63,7 +63,7 @@ export default function App() {
     setUnauthorizedHandler(() => {
       setToken(null);
       setRole(null);
-      navigatePublic("login", { replace: true });
+      navigatePublic("login", { replace: true, force: true });
     });
     void hydrateSession();
     return () => setUnauthorizedHandler(null);
@@ -76,7 +76,7 @@ export default function App() {
     ]);
     setToken(null);
     setRole(null);
-    navigatePublic("landing", { replace: true });
+    navigatePublic("landing", { replace: true, force: true });
   }, [navigatePublic]);
 
   if (checking) {

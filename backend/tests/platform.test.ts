@@ -795,6 +795,16 @@ test("createFirebaseTokenVerifier verifies RS256 signatures, issuer, audience, a
   const tampered = `${mintRs256().slice(0, -4)}AAAA`;
   await assert.rejects(() => verifier(tampered));
 
+  // Prototype key lookup must fail with 401 rather than invoking Object.prototype.toString
+  const protoHeader = Buffer.from(
+    JSON.stringify({ alg: "RS256", kid: "toString" }),
+  ).toString("base64url");
+  const validParts = mintRs256().split(".");
+  await assert.rejects(
+    () => verifier(`${protoHeader}.${validParts[1]}.${validParts[2]}`),
+    { status: 401 },
+  );
+
   const unconfigured = createFirebaseTokenVerifier(null);
   await assert.rejects(() => unconfigured(mintRs256()), { status: 503 });
 });
@@ -909,6 +919,23 @@ test("Firebase Auth onboarding, login, role guard, and unconfigured 503 behavior
     assert.equal(returningRes.status, 200);
     assert.equal(returningRes.data.needsOnboarding, false);
     assert.ok(returningRes.data.token);
+
+    // Wrong-portal login on an existing unlinked user must reject without linking firebase_uid
+    const wrongPortalToken = mintFirebaseJwt(
+      "fb_should_not_link",
+      "meera@creator.in",
+      "Meera",
+    );
+    const wrongPortalRes = await req(
+      "/api/auth/firebase",
+      { method: "POST", body: { idToken: wrongPortalToken, role: "admin" } },
+      fbOrigin,
+    );
+    assert.equal(wrongPortalRes.status, 403);
+    const { rows: meeraRow } = await db.query<{ firebase_uid: string | null }>(
+      "SELECT firebase_uid FROM users WHERE email = 'meera@creator.in'",
+    );
+    assert.equal(meeraRow[0].firebase_uid, null);
 
     // Verified Firebase email links existing local user seamlessly
     const linkedToken = mintFirebaseJwt(

@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import type { Theme } from "../types";
 
 interface StudioBackdropProps {
@@ -14,15 +14,23 @@ export const StudioBackdrop = memo(function StudioBackdrop({
 }: StudioBackdropProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const isDark = theme === "dark";
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState(
+    () => window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+  );
+
+  useEffect(() => {
+    const reducedQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const onMotionChange = () => setPrefersReducedMotion(reducedQuery.matches);
+    reducedQuery.addEventListener("change", onMotionChange);
+    return () => reducedQuery.removeEventListener("change", onMotionChange);
+  }, []);
 
   useEffect(() => {
     const video = videoRef.current;
-    if (!video) return;
-
-    const reducedQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+    if (!video || prefersReducedMotion) return;
 
     const syncPlayback = () => {
-      if (reducedQuery.matches || document.hidden) {
+      if (document.hidden) {
         video.pause();
       } else {
         void video.play().catch(() => {});
@@ -31,33 +39,30 @@ export const StudioBackdrop = memo(function StudioBackdrop({
 
     syncPlayback();
     document.addEventListener("visibilitychange", syncPlayback);
-    reducedQuery.addEventListener("change", syncPlayback);
-
-    return () => {
-      document.removeEventListener("visibilitychange", syncPlayback);
-      reducedQuery.removeEventListener("change", syncPlayback);
-    };
-  }, []);
+    return () => document.removeEventListener("visibilitychange", syncPlayback);
+  }, [prefersReducedMotion]);
 
   return (
     <div
       aria-hidden="true"
       className="pointer-events-none fixed inset-0 z-0 overflow-hidden"
     >
-      <video
-        ref={videoRef}
-        src="/bg-animation.mp4"
-        autoPlay
-        loop
-        muted
-        playsInline
-        preload="auto"
-        className={`h-full w-full object-cover scale-[1.16] transition-opacity duration-300 ${
-          isDark
-            ? "opacity-65"
-            : "opacity-80 brightness-[0.78] contrast-[1.12] saturate-110"
-        }`}
-      />
+      {!prefersReducedMotion && (
+        <video
+          ref={videoRef}
+          src="/bg-animation.mp4"
+          autoPlay
+          loop
+          muted
+          playsInline
+          preload="metadata"
+          className={`h-full w-full object-cover scale-[1.16] transition-opacity duration-300 ${
+            isDark
+              ? "opacity-65"
+              : "opacity-80 brightness-[0.78] contrast-[1.12] saturate-110"
+          }`}
+        />
+      )}
       <div
         className="absolute inset-0"
         style={{
