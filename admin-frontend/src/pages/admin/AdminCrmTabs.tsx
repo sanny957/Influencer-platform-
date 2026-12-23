@@ -163,6 +163,19 @@ export function InfluencersTab({
                     {inf.total_followers?.toLocaleString("en-IN")}
                   </div>
                   <div>{inf.niche}</div>
+                  {inf.audience_authenticity_score !== undefined && (
+                    <div
+                      className={`mt-0.5 font-semibold ${
+                        inf.fake_engagement_flag === "suspicious"
+                          ? "text-red-600"
+                          : inf.fake_engagement_flag === "review"
+                            ? "text-amber-600"
+                            : "text-emerald-600"
+                      }`}
+                    >
+                      ER {inf.engagement_rate ?? 0}% · {inf.audience_authenticity_score}% auth ({inf.fake_engagement_flag})
+                    </div>
+                  )}
                 </td>
                 <td className="p-3 text-xs">
                   <span

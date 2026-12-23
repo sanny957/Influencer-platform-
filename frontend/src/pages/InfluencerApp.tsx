@@ -72,6 +72,13 @@ export function InfluencerApp({
   const [loadError, setLoadError] = useState("");
   const { toast, flash } = useToast();
   const [busy, setBusy] = useState(false);
+  const [syncForm, setSyncForm] = useState({
+    platform: "Instagram" as "Instagram" | "YouTube",
+    handle: "",
+    followers: "25000",
+    avgLikes: "900",
+    avgComments: "45",
+  });
 
   const busyRef = useRef(false);
   const mountedRef = useRef(true);
@@ -443,6 +450,118 @@ export function InfluencerApp({
                 Share Referral Link (Earn ₹100)
               </button>
             </div>
+
+            <div className="rounded-xl bg-white p-5 border border-slate-200 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-semibold text-slate-900">
+                    Social Media API Sync &amp; Authenticity Check
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Connect YouTube/Instagram handles to sync verified reach and
+                    organic engagement scores for brand rankings.
+                  </p>
+                </div>
+              </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void runBusy(async () => {
+                    const res = await api<{
+                      authenticityScore: number;
+                      engagementRate: number;
+                      syncMode: string;
+                    }>("/api/influencer/social-sync", {
+                      method: "POST",
+                      body: JSON.stringify({
+                        ...syncForm,
+                        followers: Number(syncForm.followers),
+                        avgLikes: Number(syncForm.avgLikes),
+                        avgComments: Number(syncForm.avgComments),
+                      }),
+                    });
+                    await loadAll();
+                    flash(
+                      `Synced (${res.syncMode}): ER ${res.engagementRate}% · ${res.authenticityScore}% authenticity`,
+                    );
+                  });
+                }}
+                className="grid gap-2 sm:grid-cols-6"
+              >
+                <select
+                  value={syncForm.platform}
+                  onChange={(e) =>
+                    setSyncForm((f) => ({
+                      ...f,
+                      platform: e.target.value as "Instagram" | "YouTube",
+                    }))
+                  }
+                  className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-medium"
+                >
+                  <option value="Instagram">Instagram</option>
+                  <option value="YouTube">YouTube</option>
+                </select>
+                <input
+                  required
+                  placeholder="@handle or channel"
+                  value={syncForm.handle}
+                  onChange={(e) =>
+                    setSyncForm((f) => ({ ...f, handle: e.target.value }))
+                  }
+                  className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+                />
+                <input
+                  type="number"
+                  min={0}
+                  placeholder="Followers"
+                  value={syncForm.followers}
+                  onChange={(e) =>
+                    setSyncForm((f) => ({ ...f, followers: e.target.value }))
+                  }
+                  className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+                />
+                <input
+                  type="number"
+                  min={0}
+                  placeholder="Avg Likes"
+                  value={syncForm.avgLikes}
+                  onChange={(e) =>
+                    setSyncForm((f) => ({ ...f, avgLikes: e.target.value }))
+                  }
+                  className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+                />
+                <input
+                  type="number"
+                  min={0}
+                  placeholder="Avg Comments"
+                  value={syncForm.avgComments}
+                  onChange={(e) =>
+                    setSyncForm((f) => ({ ...f, avgComments: e.target.value }))
+                  }
+                  className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+                />
+                <button
+                  disabled={busy}
+                  className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50 cursor-pointer"
+                >
+                  Sync Handle
+                </button>
+              </form>
+              {(dash.socialAccounts?.length ?? 0) > 0 && (
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {dash.socialAccounts?.map((sa) => (
+                    <span
+                      key={sa.id}
+                      className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-1.5 text-xs text-slate-700"
+                    >
+                      <strong>{sa.platform}:</strong> {sa.handle} ·{" "}
+                      {sa.followers.toLocaleString()} · ER {sa.engagement_rate}%
+                      · Auth {sa.authenticity_score}% ({sa.sync_mode})
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -642,6 +761,36 @@ export function InfluencerApp({
                 </tbody>
               </table>
             </div>
+
+              {(dash.trackingLinks?.length ?? 0) > 0 && (
+                <div className="rounded-xl bg-white border border-slate-200 p-5 space-y-2">
+                  <h3 className="font-semibold text-sm">
+                    My Assigned UTM Links &amp; Discount Codes
+                  </h3>
+                  <div className="space-y-2">
+                    {dash.trackingLinks?.map((tl) => (
+                      <div
+                        key={tl.id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-xs"
+                      >
+                        <div>
+                          <span className="font-semibold">
+                            {tl.opportunity_title}
+                          </span>{" "}
+                          ({tl.brand_name}) · Code:{" "}
+                          <code className="font-mono font-bold text-indigo-700">
+                            {tl.discount_code}
+                          </code>
+                        </div>
+                        <div className="text-slate-600">
+                          {tl.clicks} clicks · {tl.conversions} conversions · ₹
+                          {tl.revenue_rs} revenue
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
             <div className="grid gap-6 lg:grid-cols-2">
               <div className="rounded-xl bg-white border border-slate-200 p-5">

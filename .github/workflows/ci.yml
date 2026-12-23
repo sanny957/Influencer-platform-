@@ -9,6 +9,19 @@ on:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: influencer_platform_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost -uroot -proot"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=12
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -18,7 +31,11 @@ jobs:
           cache-dependency-path: |
             backend/package-lock.json
             frontend/package-lock.json
+            admin-frontend/package-lock.json
       - run: npm --prefix backend ci
       - run: npm --prefix frontend ci
+      - run: npm --prefix admin-frontend ci
       - run: npm run build
       - run: npm test
+        env:
+          TEST_DATABASE_URL: mysql://root:root@127.0.0.1:3306/influencer_platform_test

@@ -1,4 +1,4 @@
-export type UserRole = "admin" | "influencer";
+export type UserRole = "admin" | "influencer" | "brand";
 export type UserStatus = "active" | "suspended";
 
 export interface AuthUser {
@@ -11,6 +11,7 @@ export interface AuthUser {
 export interface QueryResult<T = Record<string, unknown>> {
   rows: T[];
   rowCount?: number | null;
+  insertId?: number;
 }
 
 export interface QueryExecutor {
@@ -21,7 +22,7 @@ export interface QueryExecutor {
 }
 
 export interface DbClient extends QueryExecutor {
-  mode: "postgres" | "pglite";
+  mode: "mysql";
   exec(sql: string): Promise<unknown>;
   transaction<T>(fn: (tx: QueryExecutor) => Promise<T>): Promise<T>;
   close(): Promise<void>;

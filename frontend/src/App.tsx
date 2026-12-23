@@ -7,15 +7,14 @@ import { firebaseSignOut } from "./lib/firebase";
 import { PublicPages, type PublicView } from "./pages/PublicPages";
 import type { UserRole } from "./types";
 
-// Code-split heavy authenticated workspaces (keeps Recharts out of the public landing bundle)
-const AdminApp = lazy(() => import("./pages/AdminApp"));
+// Code-split authenticated workspaces
 const InfluencerApp = lazy(() => import("./pages/InfluencerApp"));
+const BrandApp = lazy(() => import("./pages/BrandApp"));
 
 const PUBLIC_ROUTES: Record<PublicView, string> = {
   landing: "/",
   login: "/login",
   register: "/register",
-  "admin-login": "/admin-login",
   forgot: "/forgot",
 };
 
@@ -23,7 +22,7 @@ const getReferralInitialView = (): PublicView | null =>
   new URLSearchParams(window.location.search).get("ref") ? "register" : null;
 
 export default function App() {
-  const [role, setRole] = useState<UserRole | null>(null);
+  const [role, setRole] = useState<"influencer" | "brand" | null>(null);
   const [checking, setChecking] = useState(true);
   const { theme, toggleTheme } = useTheme();
   const [publicView, navigatePublic] = usePathRoute<PublicView>({
@@ -41,6 +40,11 @@ export default function App() {
     }
     try {
       const me = await api<{ user: { role: UserRole } }>("/api/auth/me");
+      if (me.user.role !== "influencer" && me.user.role !== "brand") {
+        setToken(null);
+        setRole(null);
+        return;
+      }
       setRole(me.user.role);
       if (window.location.search.includes("ref=")) {
         const url = new URL(window.location.href);
@@ -87,27 +91,22 @@ export default function App() {
     );
   }
 
-  if (role === "admin") {
-    return (
-      <Suspense
-        fallback={
-          <PageSkeleton
-            cards={10}
-            columns="sm:grid-cols-2 lg:grid-cols-5"
-            bgClass="bg-slate-100"
-            withCharts
-          />
-        }
-      >
-        <AdminApp onLogout={logout} theme={theme} onToggleTheme={toggleTheme} />
-      </Suspense>
-    );
-  }
-
   if (role === "influencer") {
     return (
       <Suspense fallback={<PageSkeleton cards={8} />}>
         <InfluencerApp
+          onLogout={logout}
+          theme={theme}
+          onToggleTheme={toggleTheme}
+        />
+      </Suspense>
+    );
+  }
+
+  if (role === "brand") {
+    return (
+      <Suspense fallback={<PageSkeleton cards={6} />}>
+        <BrandApp
           onLogout={logout}
           theme={theme}
           onToggleTheme={toggleTheme}

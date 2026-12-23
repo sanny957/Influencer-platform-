@@ -112,10 +112,9 @@ const envSchema = z
       .optional(),
     JWT_SECRET: z.string().trim().optional(),
     DATABASE_URL: optionalTrimmed.refine(
-      (v) => !v || /^postgres(ql)?:\/\//i.test(v),
-      "DATABASE_URL must be a valid postgres:// or postgresql:// connection string",
+      (v) => !v || /^mysql2?:\/\//i.test(v),
+      "DATABASE_URL must be a valid mysql:// connection string",
     ),
-    PGDATA_DIR: optionalTrimmed,
     CORS_ORIGIN: z.string().optional(),
     TRUST_PROXY: z.string().optional(),
     RAZORPAY_KEY_ID: optionalTrimmed,
@@ -198,6 +197,8 @@ const envSchema = z
 
     return {
       ...val,
+      DATABASE_URL:
+        val.DATABASE_URL ?? "mysql://root:root@localhost:3306/influencer_platform",
       LOG_LEVEL: val.LOG_LEVEL ?? (val.NODE_ENV === "test" ? "silent" : "info"),
       JWT_SECRET: val.JWT_SECRET || "dev-influencer-platform-secret-change-me",
       CORS_ORIGINS: corsOrigins,

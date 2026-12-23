@@ -4,7 +4,8 @@ import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
 import express from "express";
-import { createApp } from "../src/app.ts";
+import mysql from "mysql2/promise";
+import { createApp, isAdminSubdomainHost } from "../src/app.ts";
 import { env, parseEnv } from "../src/config/index.ts";
 import { signToken, verifyToken } from "../src/lib/crypto.ts";
 import { createDb, runMigrations } from "../src/lib/db.ts";
@@ -137,11 +138,41 @@ async function subscribeViaWebhook(token: string, paymentId: string) {
   };
 }
 
+async function resetTestDatabase(databaseUrl: string): Promise<void> {
+  const parsed = new URL(databaseUrl);
+  const dbName = parsed.pathname.replace(/^\//, "");
+  if (!/^[a-zA-Z0-9_]+$/.test(dbName)) {
+    throw new Error(`Invalid test database name: ${dbName}`);
+  }
+  parsed.pathname = "/";
+  const host = parsed.hostname.replace(/^\[|\]$/g, "");
+  const isLoopback = host === "localhost" || host === "127.0.0.1" || host === "::1";
+  const adminConn = await mysql.createConnection({
+    uri: parsed.toString(),
+    allowPublicKeyRetrieval: isLoopback,
+  });
+  try {
+    await adminConn.query(`DROP DATABASE IF EXISTS \`${dbName}\``);
+    await adminConn.query(
+      `CREATE DATABASE \`${dbName}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`,
+    );
+  } finally {
+    await adminConn.end();
+  }
+}
+
 before(async () => {
-  db = await createDb({ dataDir: "memory://" });
+  const testDbUrl =
+    process.env.TEST_DATABASE_URL ??
+    "mysql://root:root@127.0.0.1:3306/influencer_platform_test";
+  await resetTestDatabase(testDbUrl);
+  db = await createDb({ databaseUrl: testDbUrl });
   await runMigrations(db);
   await ensureSeedData(db);
-  const app = createApp(db, { razorpay: { webhookSecret: "test_wh_secret" } });
+  const app = createApp(db, {
+    authRateLimit: 200,
+    razorpay: { webhookSecret: "test_wh_secret" },
+  });
   await new Promise<void>((resolve) => {
     server = app.listen(0, "127.0.0.1", () => {
       const addr = server.address() as AddressInfo;
@@ -223,7 +254,7 @@ test("authentication, RBAC, token revocation, and password reset invariants", as
   assert.ok(resetToken);
 
   const { rows: dbUser } = await db.query<{ reset_token: string }>(
-    "SELECT reset_token FROM users WHERE id = $1",
+    "SELECT reset_token FROM users WHERE id = ?",
     [user.id],
   );
   assert.notEqual(dbUser[0].reset_token, resetToken);
@@ -625,7 +656,7 @@ test("parseEnv fails fast on invalid production, Razorpay, or network configurat
   );
   assert.throws(() => parseEnv({ PORT: "99999" }), /PORT/);
   assert.throws(
-    () => parseEnv({ DATABASE_URL: "mysql://localhost/db" }),
+    () => parseEnv({ DATABASE_URL: "postgres://localhost/db" }),
     /DATABASE_URL/,
   );
   assert.throws(
@@ -954,4 +985,294 @@ test("Firebase Auth onboarding, login, role guard, and unconfigured 503 behavior
   } finally {
     await new Promise<void>((resolve) => fbServer.close(() => resolve()));
   }
+});
+
+test("brand discovery registration, creator invites, campaign lifecycle, and admin subdomain detection", async () => {
+  assert.equal(isAdminSubdomainHost("admin.localhost:4000"), true);
+  assert.equal(isAdminSubdomainHost("ADMIN.yourplatform.com"), true);
+  assert.equal(isAdminSubdomainHost("localhost:4000"), false);
+  assert.equal(isAdminSubdomainHost("yourplatform.com"), false);
+
+  const brandReg = await req("/api/auth/register-brand", {
+    method: "POST",
+    body: {
+      name: "Volt Audio Co",
+      contactPerson: "Sia Verma",
+      email: "team@voltaudio.test",
+      password: "Password123",
+      phone: "+91 9811122233",
+      industry: "Consumer Tech",
+      location: "Bengaluru",
+      website: "https://voltaudio.test",
+      description: "Wireless headphones & studio gear",
+    },
+  });
+  assert.equal(brandReg.status, 201);
+  const brandToken = brandReg.data.token as string;
+  assert.equal(brandReg.data.user.role, "brand");
+
+  // Brand cannot access admin or influencer routes
+  const brandAdminCheck = await req("/api/admin/overview", {
+    token: brandToken,
+  });
+  assert.equal(brandAdminCheck.status, 403);
+  const brandInfCheck = await req("/api/influencer/dashboard", {
+    token: brandToken,
+  });
+  assert.equal(brandInfCheck.status, 403);
+
+  // Brand discovers & ranks creators (public profile only, no private contact info leaked)
+  const rankedAll = await req("/api/brand/creators?sortBy=overall", {
+    token: brandToken,
+  });
+  assert.equal(rankedAll.status, 200);
+  assert.ok(rankedAll.data.creators.length >= 2);
+  assert.equal(rankedAll.data.creators[0].rank_position, 1);
+  assert.ok(
+    rankedAll.data.creators[0].rank_score >=
+      rankedAll.data.creators[1].rank_score,
+  );
+
+  const byFollowers = await req("/api/brand/creators?sortBy=followers", {
+    token: brandToken,
+  });
+  assert.equal(byFollowers.status, 200);
+  assert.ok(
+    byFollowers.data.creators[0].total_followers >=
+      byFollowers.data.creators[1].total_followers,
+  );
+
+  const creatorsRes = await req(
+    "/api/brand/creators?niche=Tech",
+    { token: brandToken },
+  );
+  assert.equal(creatorsRes.status, 200);
+  assert.ok(creatorsRes.data.creators.length >= 1);
+  const discovered = creatorsRes.data.creators[0];
+  assert.equal(discovered.email, undefined);
+  assert.equal(discovered.phone, undefined);
+
+  // Brand launches a published campaign free of paywall
+  const campRes = await req("/api/brand/opportunities", {
+    method: "POST",
+    token: brandToken,
+    body: {
+      title: "Volt ANC Unboxing Drop",
+      description: "Show real street ANC performance in 45s",
+      platform: "Instagram Reels",
+      niche: "Tech & Gadgets",
+      location: "Pan India",
+      deliverables: "1 Reel + 1 Story",
+      compensation: "₹16,000",
+      deadline: "2027-02-20",
+      slots: 5,
+      eligibility: "Tech creators with >10k followers",
+      startDate: "2027-01-10",
+      endDate: "2027-02-25",
+      status: "published",
+    },
+  });
+  assert.equal(campRes.status, 201);
+  const oppId = campRes.data.opportunity.id as number;
+
+  // Brand invites discovered creator to campaign
+  const inviteRes = await req(`/api/brand/creators/${discovered.user_id}/invite`, {
+    method: "POST",
+    token: brandToken,
+    body: { opportunityId: oppId, note: "Loved your audio review!" },
+  });
+  assert.equal(inviteRes.status, 200);
+
+  // Subscribed creator accepts the brand's campaign
+  const creator = await registerInfluencer({ niche: "Tech & Gadgets" });
+  await subscribeViaWebhook(creator.token, `pay_brand_${Date.now()}`);
+  const creatorBlockedBrandRoute = await req("/api/brand/overview", {
+    token: creator.token,
+  });
+  assert.equal(creatorBlockedBrandRoute.status, 403);
+
+  const acceptRes = await req(`/api/influencer/opportunities/${oppId}/respond`, {
+    method: "POST",
+    token: creator.token,
+    body: { decision: "accepted" },
+  });
+  assert.equal(acceptRes.status, 201);
+  const appId = acceptRes.data.application.id as number;
+
+  // Brand shortlists creator, saves CRM notes & rating, but cannot self-complete (admin-only)
+  const crmSaveRes = await req(`/api/brand/creators/${discovered.user_id}/crm`, {
+    method: "POST",
+    token: brandToken,
+    body: {
+      relationshipStage: "partnered",
+      note: "High ROI tech creator — top shortlist for Q1",
+    },
+  });
+  assert.equal(crmSaveRes.status, 200);
+  assert.equal(crmSaveRes.data.entry.relationship_stage, "partnered");
+
+  const brandOverview = await req("/api/brand/overview", {
+    token: brandToken,
+  });
+  assert.equal(brandOverview.status, 200);
+  assert.ok(brandOverview.data.kpis.savedCreators >= 1);
+  assert.equal(brandOverview.data.crmContacts[0].email, undefined);
+
+  const shortlistRes = await req(`/api/brand/applications/${appId}`, {
+    method: "PATCH",
+    token: brandToken,
+    body: {
+      stage: "Shortlisted",
+      assignedDeliverables: "Upload draft reel by Jan 20",
+      rating: 5,
+      feedbackComment: "Crisp audio and timely script",
+    },
+  });
+  assert.equal(shortlistRes.status, 200);
+  assert.equal(shortlistRes.data.application.stage, "Shortlisted");
+
+  const illegalComplete = await req(`/api/brand/applications/${appId}`, {
+    method: "PATCH",
+    token: brandToken,
+    body: { stage: "Completed" },
+  });
+  assert.equal(illegalComplete.status, 400);
+});
+
+test("AI recommendations, fake engagement detection, social sync, UTM tracking, competitor ads, alerts, and PDF reports", async () => {
+  // 1. Creator Social Media API sync + Fake Engagement Detection
+  const botCreator = await registerInfluencer({
+    niche: "Tech & Gadgets",
+    totalFollowers: 100000,
+  });
+  const suspiciousSync = await req("/api/influencer/social-sync", {
+    method: "POST",
+    token: botCreator.token,
+    body: {
+      platform: "Instagram",
+      handle: "@bot.creator",
+      followers: 100000,
+      avgLikes: 200,
+      avgComments: 0,
+    },
+  });
+  assert.equal(suspiciousSync.status, 200);
+  assert.equal(suspiciousSync.data.fakeEngagementFlag, "suspicious");
+  assert.ok(suspiciousSync.data.authenticityScore < 55);
+
+  const healthyCreator = await registerInfluencer({
+    niche: "Tech & Gadgets",
+    totalFollowers: 60000,
+  });
+  const healthySync = await req("/api/influencer/social-sync", {
+    method: "POST",
+    token: healthyCreator.token,
+    body: {
+      platform: "YouTube",
+      handle: "HealthyTechChannel",
+      followers: 60000,
+      avgLikes: 2400,
+      avgComments: 180,
+    },
+  });
+  assert.equal(healthySync.status, 200);
+  assert.equal(healthySync.data.fakeEngagementFlag, "verified");
+  assert.equal(healthySync.data.syncMode, "simulated");
+
+  // 2. Brand login -> AI recommendations & performance forecast -> UTM & Discount code -> Competitor ads -> PDF report
+  const brandLogin = await req("/api/auth/login", {
+    method: "POST",
+    body: { email: "brand@boat-demo.in", password: "Brand@123", role: "brand" },
+  });
+  assert.equal(brandLogin.status, 200);
+  const bToken = brandLogin.data.token as string;
+
+  const overviewRes = await req("/api/brand/overview", { token: bToken });
+  assert.equal(overviewRes.status, 200);
+  const oppId = overviewRes.data.campaigns[0].id as number;
+  assert.ok(overviewRes.data.campaigns[0].prediction.expectedViews > 0);
+  assert.ok(overviewRes.data.competitorAds.length >= 2);
+  assert.ok(overviewRes.data.trackingLinks.length >= 2);
+
+  const recsRes = await req(`/api/brand/recommendations?opportunityId=${oppId}`, {
+    token: bToken,
+  });
+  assert.equal(recsRes.status, 200);
+  assert.ok(recsRes.data.recommendations.length >= 2);
+  assert.ok(recsRes.data.prediction.expectedConversions >= 2);
+
+  const promoCode = `TESTUTM${Date.now().toString().slice(-5)}`;
+  const trkRes = await req("/api/brand/tracking", {
+    method: "POST",
+    token: bToken,
+    body: {
+      opportunityId: oppId,
+      influencerUserId: healthyCreator.id,
+      utmSource: "youtube",
+      utmMedium: "creator_video",
+      utmCampaign: "test_utm_drop",
+      discountCode: promoCode,
+    },
+  });
+  assert.equal(trkRes.status, 201);
+  const trkId = trkRes.data.link.id as number;
+
+  const publicClick = await req(`/api/public/track/${promoCode}`);
+  assert.equal(publicClick.status, 200);
+  assert.equal(publicClick.data.link.clicks, 1);
+
+  const recConv = await req(`/api/brand/tracking/${trkId}/record`, {
+    method: "POST",
+    token: bToken,
+    body: { clicks: 5, conversions: 2, revenueRs: 4500 },
+  });
+  assert.equal(recConv.status, 200);
+  assert.equal(recConv.data.link.clicks, 6);
+  assert.equal(recConv.data.link.conversions, 2);
+  assert.equal(recConv.data.link.revenue_rs, 4500);
+
+  const compCreate = await req("/api/brand/competitors", {
+    method: "POST",
+    token: bToken,
+    body: {
+      competitorName: "Sony India Audio",
+      platform: "Instagram Reels",
+      niche: "Tech & Gadgets",
+      campaignHook: "Festival Noise Cancel Reels",
+      estimatedSpendRs: 250000,
+      estimatedReach: 500000,
+    },
+  });
+  assert.equal(compCreate.status, 201);
+  const compDel = await req(`/api/brand/competitors/${compCreate.data.competitorAd.id}`, {
+    method: "DELETE",
+    token: bToken,
+  });
+  assert.equal(compDel.status, 200);
+
+  const brandPdf = await fetch(`${baseUrl}/api/brand/reports/pdf`, {
+    headers: { Authorization: `Bearer ${bToken}` },
+  });
+  assert.equal(brandPdf.status, 200);
+  assert.equal(brandPdf.headers.get("content-type"), "application/pdf");
+  const brandPdfBytes = Buffer.from(await brandPdf.arrayBuffer());
+  assert.ok(brandPdfBytes.subarray(0, 8).toString("utf8").startsWith("%PDF-1.4"));
+
+  // 3. Admin automated alerts sweep & executive PDF report
+  const adminToken = await loginAdmin();
+  const alertRes = await req("/api/admin/alerts/run", {
+    method: "POST",
+    token: adminToken,
+  });
+  assert.equal(alertRes.status, 200);
+  assert.equal(typeof alertRes.data.alertsCreated, "number");
+
+  const adminPdf = await fetch(
+    `${baseUrl}/api/admin/reports/pdf?from=2026-01-01&to=2027-12-31`,
+    { headers: { Authorization: `Bearer ${adminToken}` } },
+  );
+  assert.equal(adminPdf.status, 200);
+  assert.equal(adminPdf.headers.get("content-type"), "application/pdf");
+  const adminPdfBytes = Buffer.from(await adminPdf.arrayBuffer());
+  assert.ok(adminPdfBytes.subarray(0, 8).toString("utf8").startsWith("%PDF-1.4"));
 });

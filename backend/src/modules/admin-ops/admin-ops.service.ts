@@ -1,4 +1,8 @@
 import { createNotification, logAudit } from "../../common/domain.ts";
+import {
+  buildPdfReport,
+  runCampaignAlertSweep,
+} from "../../common/intelligence.ts";
 import { assertFound, conflict } from "../../common/errors.ts";
 import { REFERRAL_REWARD_RS, type MedalCode } from "../../config/index.ts";
 import type { DbClient, QueryExecutor } from "../../types/index.ts";
@@ -21,7 +25,7 @@ function queryVerifiedPayments(db: QueryExecutor, from: string, to: string) {
        FROM payments p
        JOIN users u ON u.id = p.user_id
        LEFT JOIN influencer_profiles ip ON ip.user_id = p.user_id
-       WHERE p.status = 'verified' AND p.created_at::date BETWEEN $1::date AND $2::date
+       WHERE p.status = 'verified' AND DATE(p.created_at) BETWEEN ? AND ?
        ORDER BY p.created_at DESC`,
       [from, to],
     )
@@ -29,6 +33,7 @@ function queryVerifiedPayments(db: QueryExecutor, from: string, to: string) {
 }
 
 export async function getAdminOverview(db: DbClient, adminUserId: number) {
+  await runCampaignAlertSweep(db);
   const [
     { rows: infStats },
     { rows: oppStats },
@@ -42,14 +47,14 @@ export async function getAdminOverview(db: DbClient, adminUserId: number) {
   ] = await Promise.all([
     db.query<{ total_influencers: number; active_subscribers: number }>(`
       SELECT
-        COUNT(*)::int AS total_influencers,
-        COUNT(*) FILTER (WHERE EXISTS (
-          SELECT 1 FROM subscriptions s WHERE s.user_id = u.id AND s.status = 'active' AND s.expires_at > NOW()
-        ))::int AS active_subscribers
+        CAST(COUNT(*) AS SIGNED) AS total_influencers,
+        CAST(COALESCE(SUM(CASE WHEN EXISTS (
+          SELECT 1 FROM subscriptions s WHERE s.user_id = u.id AND s.status = 'active' AND s.expires_at > NOW(3)
+        ) THEN 1 ELSE 0 END), 0) AS SIGNED) AS active_subscribers
       FROM users u WHERE u.role = 'influencer'
     `),
     db.query<{ total_opportunities: number; active_campaigns: number }>(
-      "SELECT COUNT(*)::int AS total_opportunities, COUNT(*) FILTER (WHERE status = 'published')::int AS active_campaigns FROM opportunities",
+      "SELECT CAST(COUNT(*) AS SIGNED) AS total_opportunities, CAST(COALESCE(SUM(CASE WHEN status = 'published' THEN 1 ELSE 0 END), 0) AS SIGNED) AS active_campaigns FROM opportunities",
     ),
     db.query<{
       pending_applications: number;
@@ -57,33 +62,33 @@ export async function getAdminOverview(db: DbClient, adminUserId: number) {
       completed_campaigns: number;
     }>(`
       SELECT
-        COUNT(*) FILTER (WHERE decision = 'accepted' AND stage IN ('Applications Received', 'Shortlisted'))::int AS pending_applications,
-        COUNT(*) FILTER (WHERE decision = 'accepted')::int AS accepted_opportunities,
-        COUNT(*) FILTER (WHERE stage = 'Completed')::int AS completed_campaigns
+        CAST(COALESCE(SUM(CASE WHEN decision = 'accepted' AND stage IN ('Applications Received', 'Shortlisted') THEN 1 ELSE 0 END), 0) AS SIGNED) AS pending_applications,
+        CAST(COALESCE(SUM(CASE WHEN decision = 'accepted' THEN 1 ELSE 0 END), 0) AS SIGNED) AS accepted_opportunities,
+        CAST(COALESCE(SUM(CASE WHEN stage = 'Completed' THEN 1 ELSE 0 END), 0) AS SIGNED) AS completed_campaigns
       FROM applications
     `),
     db.query<{ total_revenue_rs: number }>(
-      "SELECT COALESCE(SUM(amount_rs), 0)::int AS total_revenue_rs FROM payments WHERE status = 'verified'",
+      "SELECT CAST(COALESCE(SUM(amount_rs), 0) AS SIGNED) AS total_revenue_rs FROM payments WHERE status = 'verified'",
     ),
     db.query<{ referral_liabilities_rs: number }>(
-      "SELECT COALESCE(SUM(amount_rs), 0)::int AS referral_liabilities_rs FROM referral_rewards WHERE status IN ('pending', 'approved')",
+      "SELECT CAST(COALESCE(SUM(amount_rs), 0) AS SIGNED) AS referral_liabilities_rs FROM referral_rewards WHERE status IN ('pending', 'approved')",
     ),
     db.query(
-      "SELECT TO_CHAR(created_at, 'YYYY-MM') AS month, COUNT(*)::int AS registrations FROM users WHERE role = 'influencer' GROUP BY 1 ORDER BY 1 ASC",
+      "SELECT DATE_FORMAT(created_at, '%Y-%m') AS month, CAST(COUNT(*) AS SIGNED) AS registrations FROM users WHERE role = 'influencer' GROUP BY DATE_FORMAT(created_at, '%Y-%m') ORDER BY month ASC",
     ),
     db.query(
-      "SELECT TO_CHAR(created_at, 'YYYY-MM') AS month, COALESCE(SUM(amount_rs), 0)::int AS revenue_rs FROM payments WHERE status = 'verified' GROUP BY 1 ORDER BY 1 ASC",
+      "SELECT DATE_FORMAT(created_at, '%Y-%m') AS month, CAST(COALESCE(SUM(amount_rs), 0) AS SIGNED) AS revenue_rs FROM payments WHERE status = 'verified' GROUP BY DATE_FORMAT(created_at, '%Y-%m') ORDER BY month ASC",
     ),
     db.query(`
       SELECT LEFT(o.title, 18) AS campaign,
-        COUNT(*) FILTER (WHERE a.decision = 'accepted')::int AS accepted,
-        COUNT(*) FILTER (WHERE a.decision = 'passed')::int AS passed,
-        COUNT(*) FILTER (WHERE a.stage = 'Completed')::int AS completed
+        CAST(COALESCE(SUM(CASE WHEN a.decision = 'accepted' THEN 1 ELSE 0 END), 0) AS SIGNED) AS accepted,
+        CAST(COALESCE(SUM(CASE WHEN a.decision = 'passed' THEN 1 ELSE 0 END), 0) AS SIGNED) AS passed,
+        CAST(COALESCE(SUM(CASE WHEN a.stage = 'Completed' THEN 1 ELSE 0 END), 0) AS SIGNED) AS completed
       FROM opportunities o LEFT JOIN applications a ON a.opportunity_id = o.id
       GROUP BY o.id, o.title ORDER BY o.id ASC LIMIT 8
     `),
     db.query(
-      "SELECT * FROM notifications WHERE user_id = $1 ORDER BY created_at DESC LIMIT 20",
+      "SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT 20",
       [adminUserId],
     ),
   ]);
@@ -142,16 +147,16 @@ export async function updateGamification(
 ) {
   await db.transaction(async (tx) => {
     for (const m of medals) {
-      await tx.query("UPDATE medals SET min_points = $1 WHERE code = $2", [
+      await tx.query("UPDATE medals SET min_points = ? WHERE code = ?", [
         m.min_points,
         m.code,
       ]);
     }
     for (const r of rules) {
-      await tx.query(
-        "UPDATE points_rules SET points = $1 WHERE rule_key = $2",
-        [r.points, r.rule_key],
-      );
+      await tx.query("UPDATE points_rules SET points = ? WHERE rule_key = ?", [
+        r.points,
+        r.rule_key,
+      ]);
     }
     await logAudit(
       tx,
@@ -179,7 +184,7 @@ export async function handleReferralAction(
       referrer_user_id: number;
       status: string;
     }>(
-      "SELECT id, referral_id, referrer_user_id, status FROM referral_rewards WHERE id = $1",
+      "SELECT id, referral_id, referrer_user_id, status FROM referral_rewards WHERE id = ?",
       [rewardId],
     );
     const reward = assertFound(rows[0], "Referral reward");
@@ -191,7 +196,7 @@ export async function handleReferralAction(
         );
       }
       await tx.query(
-        "UPDATE referral_rewards SET status = 'approved', reviewed_by = $1 WHERE id = $2 AND status = 'pending'",
+        "UPDATE referral_rewards SET status = 'approved', reviewed_by = ? WHERE id = ? AND status = 'pending'",
         [adminId, rewardId],
       );
     } else if (action === "pay") {
@@ -201,7 +206,7 @@ export async function handleReferralAction(
         );
       }
       await tx.query(
-        "UPDATE referral_rewards SET status = 'paid', payout_reference = $1, reviewed_by = $2, paid_at = NOW() WHERE id = $3 AND status IN ('pending', 'approved')",
+        "UPDATE referral_rewards SET status = 'paid', payout_reference = ?, reviewed_by = ?, paid_at = NOW(3) WHERE id = ? AND status IN ('pending', 'approved')",
         [payoutReference || `PAYOUT-${rewardId}`, adminId, rewardId],
       );
       await createNotification(
@@ -218,11 +223,11 @@ export async function handleReferralAction(
         );
       }
       await tx.query(
-        "UPDATE referral_rewards SET status = 'rejected', reviewed_by = $1 WHERE id = $2 AND status IN ('pending', 'approved')",
+        "UPDATE referral_rewards SET status = 'rejected', reviewed_by = ? WHERE id = ? AND status IN ('pending', 'approved')",
         [adminId, rewardId],
       );
       await tx.query(
-        "UPDATE referrals SET status = 'fraudulent' WHERE id = $1",
+        "UPDATE referrals SET status = 'fraudulent' WHERE id = ?",
         [reward.referral_id],
       );
     }
@@ -248,20 +253,20 @@ export async function getReports(db: DbClient, from: string, to: string) {
   ] = await Promise.all([
     queryVerifiedPayments(db, from, to),
     db.query(
-      "SELECT current_medal_code AS medal, COUNT(*)::int AS count FROM scorecards GROUP BY current_medal_code",
+      "SELECT current_medal_code AS medal, CAST(COUNT(*) AS SIGNED) AS count FROM scorecards GROUP BY current_medal_code",
     ),
     db.query(
       `SELECT o.id, o.title, b.name AS brand_name,
-                COUNT(*) FILTER (WHERE a.decision = 'accepted')::int AS accepted,
-                COUNT(*) FILTER (WHERE a.decision = 'passed')::int AS passed,
-                COUNT(*) FILTER (WHERE a.stage = 'Completed')::int AS completed
+                CAST(COALESCE(SUM(CASE WHEN a.decision = 'accepted' THEN 1 ELSE 0 END), 0) AS SIGNED) AS accepted,
+                CAST(COALESCE(SUM(CASE WHEN a.decision = 'passed' THEN 1 ELSE 0 END), 0) AS SIGNED) AS passed,
+                CAST(COALESCE(SUM(CASE WHEN a.stage = 'Completed' THEN 1 ELSE 0 END), 0) AS SIGNED) AS completed
          FROM opportunities o JOIN brands b ON b.id = o.brand_id LEFT JOIN applications a ON a.opportunity_id = o.id
-         WHERE o.created_at::date BETWEEN $1::date AND $2::date GROUP BY o.id, o.title, b.name`,
+         WHERE DATE(o.created_at) BETWEEN ? AND ? GROUP BY o.id, o.title, b.name`,
       [from, to],
     ),
     db.query(
-      `SELECT status, COUNT(*)::int AS count, COALESCE(SUM(amount_rs), 0)::int AS total_rs
-         FROM referral_rewards WHERE created_at::date BETWEEN $1::date AND $2::date GROUP BY status`,
+      `SELECT status, CAST(COUNT(*) AS SIGNED) AS count, CAST(COALESCE(SUM(amount_rs), 0) AS SIGNED) AS total_rs
+         FROM referral_rewards WHERE DATE(created_at) BETWEEN ? AND ? GROUP BY status`,
       [from, to],
     ),
   ]);
@@ -300,4 +305,69 @@ export async function exportRevenueCsv(
     ].join(","),
   );
   return [header, ...lines].join("\n");
+}
+
+export async function triggerAlertSweep(db: DbClient) {
+  const alertsCreated = await runCampaignAlertSweep(db);
+  return { alertsCreated };
+}
+
+export async function buildAdminPdfReport(
+  db: DbClient,
+  from: string,
+  to: string,
+): Promise<Buffer> {
+  const data = await getReports(db, from, to);
+  const totalRevenue = data.revenue.reduce((sum, r) => sum + r.amount_rs, 0);
+
+  return buildPdfReport(
+    "Influencer Opportunity Platform - Executive Report",
+    `Period: ${from} to ${to} | Generated: ${new Date().toISOString().slice(0, 10)}`,
+    [
+      {
+        heading: "1. Subscription Revenue Summary",
+        lines: [
+          `Verified Payments: ${data.revenue.length}`,
+          `Total Subscription Revenue: INR ${totalRevenue}`,
+          ...data.revenue
+            .slice(0, 10)
+            .map(
+              (r) =>
+                `#${r.id} ${r.full_name || r.email} | INR ${r.amount_rs} | ${r.gateway}${r.is_simulated ? " (demo)" : ""}`,
+            ),
+        ],
+      },
+      {
+        heading: "2. Medal Distribution",
+        lines: (
+          data.medalDistribution as Array<{ medal: string; count: number }>
+        ).map((m) => `${m.medal}: ${m.count} creator(s)`),
+      },
+      {
+        heading: "3. Campaign Performance",
+        lines: (
+          data.campaignPerformance as Array<{
+            title: string;
+            brand_name: string;
+            accepted: number;
+            passed: number;
+            completed: number;
+          }>
+        ).map(
+          (c) =>
+            `${c.title} (${c.brand_name}) - Accepted: ${c.accepted}, Passed: ${c.passed}, Completed: ${c.completed}`,
+        ),
+      },
+      {
+        heading: "4. Referral Liabilities & Payouts",
+        lines: (
+          data.referralPerformance as Array<{
+            status: string;
+            count: number;
+            total_rs: number;
+          }>
+        ).map((r) => `${r.status}: ${r.count} reward(s), INR ${r.total_rs}`),
+      },
+    ],
+  );
 }

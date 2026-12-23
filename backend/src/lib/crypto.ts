@@ -81,7 +81,12 @@ export function verifyToken(token: string): TokenClaims | null {
       Buffer.from(body, "base64url").toString("utf8"),
     ) as TokenClaims;
     if (!Number.isInteger(decoded.sub) || decoded.sub <= 0) return null;
-    if (decoded.role !== "admin" && decoded.role !== "influencer") return null;
+    if (
+      decoded.role !== "admin" &&
+      decoded.role !== "influencer" &&
+      decoded.role !== "brand"
+    )
+      return null;
     if (!decoded.exp || decoded.exp < Math.floor(Date.now() / 1000))
       return null;
     if (typeof decoded.ver !== "number") return null;

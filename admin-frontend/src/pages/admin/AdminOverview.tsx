@@ -25,10 +25,12 @@ export const AdminOverview = memo(function AdminOverview({
   overview,
   busy,
   onMarkAllRead,
+  onRunAlerts,
 }: {
   overview: AdminOverviewData;
   busy: boolean;
   onMarkAllRead: () => void;
+  onRunAlerts: () => void;
 }) {
   const k = overview.kpis;
   const kpiCards = [
@@ -46,9 +48,18 @@ export const AdminOverview = memo(function AdminOverview({
 
   return (
     <div className="space-y-6">
-      <h1 className="text-2xl font-bold text-slate-900">
-        CRM Executive Dashboard
-      </h1>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-2xl font-bold text-slate-900">
+          CRM Executive Dashboard
+        </h1>
+        <button
+          disabled={busy}
+          onClick={onRunAlerts}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 text-white px-3 py-1.5 text-xs font-semibold disabled:opacity-50 cursor-pointer"
+        >
+          <Bell className="h-3.5 w-3.5" /> Run Automated Alerts
+        </button>
+      </div>
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
         {kpiCards.map((card) => (

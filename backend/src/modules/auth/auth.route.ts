@@ -8,6 +8,7 @@ import {
   loginUser,
   loginWithFirebase,
   logoutUser,
+  registerBrand,
   registerFirebaseInfluencer,
   registerInfluencer,
   resetPassword,
@@ -18,6 +19,7 @@ import {
   validateForgotPassword,
   validateLogin,
   validateRegister,
+  validateRegisterBrand,
   validateResetPassword,
 } from "./auth.validation.ts";
 
@@ -33,6 +35,12 @@ export function createAuthRoutes(
     res
       .status(201)
       .json(await registerInfluencer(db, validateRegister(req.body)));
+  });
+
+  router.post("/register-brand", authRateLimiter, async (req, res) => {
+    res
+      .status(201)
+      .json(await registerBrand(db, validateRegisterBrand(req.body)));
   });
 
   router.post("/login", authRateLimiter, async (req, res) => {

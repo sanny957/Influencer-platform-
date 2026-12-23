@@ -4,12 +4,14 @@ import { parsePositiveInt } from "../../common/validation.ts";
 import { requireRole } from "../../middlewares/auth.ts";
 import type { DbClient } from "../../types/index.ts";
 import {
+  buildAdminPdfReport,
   exportRevenueCsv,
   getAdminOverview,
   getGamification,
   getReports,
   handleReferralAction,
   listReferrals,
+  triggerAlertSweep,
   updateGamification,
 } from "./admin-ops.service.ts";
 import {
@@ -70,6 +72,21 @@ export function createAdminOpsRoutes(
       'attachment; filename="platform-revenue-report.csv"',
     );
     res.send(csv);
+  });
+
+  router.get("/reports/pdf", async (req, res) => {
+    const { from, to } = validateDateRange(req.query);
+    const pdf = await buildAdminPdfReport(db, from, to);
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader(
+      "Content-Disposition",
+      'attachment; filename="platform-executive-report.pdf"',
+    );
+    res.send(pdf);
+  });
+
+  router.post("/alerts/run", async (_req, res) => {
+    res.json(await triggerAlertSweep(db));
   });
 
   router.post("/notifications/read-all", async (req, res) => {

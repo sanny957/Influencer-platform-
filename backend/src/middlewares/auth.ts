@@ -13,7 +13,7 @@ export function makeAuthMiddleware(db: DbClient): RequestHandler {
     if (!claims?.sub) throw unauthorized("Authentication required");
 
     const { rows } = await db.query<AuthUser & { token_version: number }>(
-      "SELECT id, email, role, status, token_version FROM users WHERE id = $1",
+      "SELECT id, email, role, status, token_version FROM users WHERE id = ?",
       [claims.sub],
     );
     const user = rows[0];

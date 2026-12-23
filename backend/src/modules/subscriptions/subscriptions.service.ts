@@ -64,7 +64,7 @@ async function activateOrder(
   },
 ) {
   const { rows: payRows } = await tx.query<PaymentRow>(
-    "SELECT * FROM payments WHERE order_id = $1",
+    "SELECT * FROM payments WHERE order_id = ?",
     [params.orderId],
   );
   const payment = payRows[0];
@@ -73,19 +73,19 @@ async function activateOrder(
   if (payment.status === "verified") {
     if (params.webhookVerified && !payment.webhook_verified) {
       await tx.query(
-        "UPDATE payments SET webhook_verified = TRUE WHERE id = $1",
+        "UPDATE payments SET webhook_verified = TRUE WHERE id = ?",
         [payment.id],
       );
     }
     const { rows } = await tx.query<SubscriptionRow>(
-      "SELECT * FROM subscriptions WHERE id = $1",
+      "SELECT * FROM subscriptions WHERE id = ?",
       [payment.subscription_id],
     );
     return { payment, subscription: rows[0] };
   }
 
   await tx.query(
-    "UPDATE payments SET payment_id = $1, signature = $2, status = 'verified', webhook_verified = $3, raw_payload = $4 WHERE id = $5",
+    "UPDATE payments SET payment_id = ?, signature = ?, status = 'verified', webhook_verified = ?, raw_payload = ? WHERE id = ?",
     [
       params.paymentId,
       params.signature,
@@ -97,27 +97,33 @@ async function activateOrder(
 
   // Extend from active expiry on renewal rather than forfeiting remaining days.
   const { rows: active } = await tx.query<{ expires_at: string }>(
-    "SELECT expires_at FROM subscriptions WHERE user_id = $1 AND status = 'active' AND expires_at > NOW() ORDER BY expires_at DESC LIMIT 1",
+    "SELECT expires_at FROM subscriptions WHERE user_id = ? AND status = 'active' AND expires_at > NOW(3) ORDER BY expires_at DESC LIMIT 1",
     [payment.user_id],
   );
-  const startsExpr = active[0] ? "$2::timestamptz" : "NOW()";
-  const expiresExpr = active[0]
-    ? `$2::timestamptz + INTERVAL '${SUBSCRIPTION_DAYS} days'`
-    : `NOW() + INTERVAL '${SUBSCRIPTION_DAYS} days'`;
-  const subParams = active[0]
-    ? [payment.subscription_id, active[0].expires_at]
-    : [payment.subscription_id];
 
   if (active[0]) {
     await tx.query(
-      "UPDATE subscriptions SET status = 'expired' WHERE user_id = $1 AND status = 'active'",
+      "UPDATE subscriptions SET status = 'expired' WHERE user_id = ? AND status = 'active'",
       [payment.user_id],
+    );
+    await tx.query(
+      `UPDATE subscriptions
+       SET status = 'active', starts_at = ?, expires_at = DATE_ADD(?, INTERVAL ${SUBSCRIPTION_DAYS} DAY)
+       WHERE id = ?`,
+      [active[0].expires_at, active[0].expires_at, payment.subscription_id],
+    );
+  } else {
+    await tx.query(
+      `UPDATE subscriptions
+       SET status = 'active', starts_at = NOW(3), expires_at = DATE_ADD(NOW(3), INTERVAL ${SUBSCRIPTION_DAYS} DAY)
+       WHERE id = ?`,
+      [payment.subscription_id],
     );
   }
 
   const { rows: subRows } = await tx.query<SubscriptionRow>(
-    `UPDATE subscriptions SET status = 'active', starts_at = ${startsExpr}, expires_at = ${expiresExpr} WHERE id = $1 RETURNING *`,
-    subParams,
+    "SELECT * FROM subscriptions WHERE id = ?",
+    [payment.subscription_id],
   );
 
   await qualifyReferralOnSubscription(tx, payment.user_id);
@@ -151,11 +157,11 @@ export async function getSubscriptionStatus(
       db.query(
         `SELECT p.*, s.plan_name, s.starts_at, s.expires_at, s.status AS subscription_status
        FROM payments p JOIN subscriptions s ON s.id = p.subscription_id
-       WHERE p.user_id = $1 ORDER BY p.created_at DESC`,
+       WHERE p.user_id = ? ORDER BY p.created_at DESC`,
         [userId],
       ),
       db.query<SubscriptionRow>(
-        "SELECT * FROM subscriptions WHERE user_id = $1 ORDER BY id DESC LIMIT 1",
+        "SELECT * FROM subscriptions WHERE user_id = ? ORDER BY id DESC LIMIT 1",
         [userId],
       ),
     ]);
@@ -189,9 +195,9 @@ export async function createSubscriptionOrder(
   }
 
   const subscription = await db.transaction(async (tx) => {
-    const { rows } = await tx.query<SubscriptionRow>(
+    const insertSubRes = await tx.query(
       `INSERT INTO subscriptions (user_id, plan_name, amount_rs, status, is_simulated)
-       VALUES ($1, $2, $3, 'pending', $4) RETURNING *`,
+       VALUES (?, ?, ?, 'pending', ?)`,
       [
         userId,
         `Creator Pass ₹${SUBSCRIPTION_PRICE_RS}`,
@@ -199,9 +205,13 @@ export async function createSubscriptionOrder(
         rzp.isDemo,
       ],
     );
+    const { rows } = await tx.query<SubscriptionRow>(
+      "SELECT * FROM subscriptions WHERE id = ?",
+      [insertSubRes.insertId],
+    );
     await tx.query(
       `INSERT INTO payments (user_id, subscription_id, gateway, order_id, amount_rs, status, is_simulated)
-       VALUES ($1, $2, $3, $4, $5, 'created', $6)`,
+       VALUES (?, ?, ?, ?, ?, 'created', ?)`,
       [
         userId,
         rows[0].id,
@@ -238,7 +248,7 @@ export async function verifySubscriptionPayment(
   rzp: RazorpayConfig,
 ) {
   const { rows } = await db.query<PaymentRow>(
-    "SELECT * FROM payments WHERE order_id = $1 AND user_id = $2",
+    "SELECT * FROM payments WHERE order_id = ? AND user_id = ?",
     [input.orderId, userId],
   );
   const payment = assertFound(rows[0], "Payment order");
@@ -259,7 +269,7 @@ export async function verifySubscriptionPayment(
       !input.signature ||
       !timingSafeEqualStr(input.signature, expected)
     ) {
-      await db.query("UPDATE payments SET status = 'failed' WHERE id = $1", [
+      await db.query("UPDATE payments SET status = 'failed' WHERE id = ?", [
         payment.id,
       ]);
       throw badRequest("Invalid Razorpay payment signature");

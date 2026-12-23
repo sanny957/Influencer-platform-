@@ -17,7 +17,7 @@ async function assertInfluencerExists(
   id: number,
 ): Promise<void> {
   const { rows } = await db.query<{ id: number }>(
-    "SELECT id FROM users WHERE id = $1 AND role = 'influencer'",
+    "SELECT id FROM users WHERE id = ? AND role = 'influencer'",
     [id],
   );
   assertFound(rows[0], "Influencer");
@@ -32,26 +32,44 @@ export async function listInfluencers(
     minFollowers: number;
   },
 ) {
+  const where = ["u.role = 'influencer'"];
+  const params: unknown[] = [];
+  if (filters.search) {
+    where.push(
+      "LOWER(CONCAT(ip.full_name, ' ', u.email, ' ', ip.phone)) LIKE CONCAT('%', LOWER(?), '%')",
+    );
+    params.push(filters.search);
+  }
+  if (filters.niche) {
+    where.push("LOWER(ip.niche) LIKE CONCAT('%', LOWER(?), '%')");
+    params.push(filters.niche);
+  }
+  if (filters.city) {
+    where.push("LOWER(ip.city) LIKE CONCAT('%', LOWER(?), '%')");
+    params.push(filters.city);
+  }
+  if (filters.minFollowers > 0) {
+    where.push("ip.total_followers >= ?");
+    params.push(filters.minFollowers);
+  }
+
   const [{ rows: influencers }, { rows: notes }, { rows: applications }] =
     await Promise.all([
       db.query(
         `SELECT u.id, u.email, u.status, u.created_at,
               ip.full_name, ip.phone, ip.instagram_username, ip.youtube_channel, ip.other_socials,
               ip.total_followers, ip.niche, ip.city, ip.portfolio_url, ip.referral_code,
+              ip.engagement_rate, ip.audience_authenticity_score, ip.fake_engagement_flag,
               sc.total_points, sc.current_medal_code, sc.completed_campaigns, sc.accepted_campaigns,
               (SELECT s.status FROM subscriptions s WHERE s.user_id = u.id ORDER BY s.id DESC LIMIT 1) AS sub_status,
               (SELECT s.expires_at FROM subscriptions s WHERE s.user_id = u.id ORDER BY s.id DESC LIMIT 1) AS sub_expires_at,
-              (SELECT COUNT(*)::int FROM referrals r WHERE r.referrer_user_id = u.id) AS referrals_count
+              (SELECT CAST(COUNT(*) AS SIGNED) FROM referrals r WHERE r.referrer_user_id = u.id) AS referrals_count
        FROM users u
        JOIN influencer_profiles ip ON ip.user_id = u.id
        LEFT JOIN scorecards sc ON sc.user_id = u.id
-       WHERE u.role = 'influencer'
-         AND ($1 = '' OR LOWER(ip.full_name || ' ' || u.email || ' ' || ip.phone) LIKE '%' || $1 || '%')
-         AND ($2 = '' OR LOWER(ip.niche) LIKE '%' || $2 || '%')
-         AND ($3 = '' OR LOWER(ip.city) LIKE '%' || $3 || '%')
-         AND ($4 = 0 OR ip.total_followers >= $4)
+       WHERE ${where.join(" AND ")}
        ORDER BY u.created_at DESC`,
-        [filters.search, filters.niche, filters.city, filters.minFollowers],
+        params,
       ),
       db.query(
         "SELECT n.*, ap.full_name AS admin_name FROM admin_notes n LEFT JOIN admin_profiles ap ON ap.user_id = n.admin_user_id ORDER BY n.created_at DESC",
@@ -70,11 +88,11 @@ export async function setInfluencerStatus(
   id: number,
   status: "active" | "suspended",
 ) {
-  const { rows } = await db.query<{ id: number }>(
-    "UPDATE users SET status = $1 WHERE id = $2 AND role = 'influencer' RETURNING id",
+  await assertInfluencerExists(db, id);
+  await db.query(
+    "UPDATE users SET status = ? WHERE id = ? AND role = 'influencer'",
     [status, id],
   );
-  assertFound(rows[0], "Influencer");
   await logAudit(db, adminId, `influencer_${status}`, "user", id, "");
   return { ok: true, status };
 }
@@ -86,10 +104,13 @@ export async function addInfluencerNote(
   noteText: string,
 ) {
   await assertInfluencerExists(db, id);
-  const { rows } = await db.query(
-    "INSERT INTO admin_notes (influencer_user_id, admin_user_id, note) VALUES ($1, $2, $3) RETURNING *",
+  const res = await db.query(
+    "INSERT INTO admin_notes (influencer_user_id, admin_user_id, note) VALUES (?, ?, ?)",
     [id, adminId, noteText],
   );
+  const { rows } = await db.query("SELECT * FROM admin_notes WHERE id = ?", [
+    res.insertId,
+  ]);
   return { note: rows[0] };
 }
 
@@ -113,7 +134,7 @@ export async function contactInfluencer(
 
 export async function listBrands(db: DbClient) {
   const { rows } = await db.query(
-    "SELECT b.*, COUNT(o.id)::int AS opportunities_count FROM brands b LEFT JOIN opportunities o ON o.brand_id = b.id GROUP BY b.id ORDER BY b.created_at DESC",
+    "SELECT b.*, CAST(COUNT(o.id) AS SIGNED) AS opportunities_count FROM brands b LEFT JOIN opportunities o ON o.brand_id = b.id GROUP BY b.id ORDER BY b.created_at DESC",
   );
   return { brands: rows };
 }
@@ -123,9 +144,9 @@ export async function createBrand(
   adminId: number,
   p: BrandPayload,
 ) {
-  const { rows } = await db.query<{ id: number }>(
+  const res = await db.query(
     `INSERT INTO brands (name, contact_person, email, phone, industry, website, location, description, status)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
+     VALUES (?,?,?,?,?,?,?,?,?)`,
     [
       p.name,
       p.contactPerson,
@@ -138,14 +159,18 @@ export async function createBrand(
       p.status,
     ],
   );
+  const { rows } = await db.query<{ id: number }>(
+    "SELECT * FROM brands WHERE id = ?",
+    [res.insertId],
+  );
   await logAudit(db, adminId, "brand_created", "brand", rows[0].id, p.name);
   return { brand: rows[0] };
 }
 
 export async function updateBrand(db: DbClient, id: number, p: BrandPayload) {
-  const { rows } = await db.query(
-    `UPDATE brands SET name=$1, contact_person=$2, email=$3, phone=$4, industry=$5, website=$6, location=$7, description=$8, status=$9
-     WHERE id=$10 RETURNING *`,
+  await db.query(
+    `UPDATE brands SET name=?, contact_person=?, email=?, phone=?, industry=?, website=?, location=?, description=?, status=?
+     WHERE id=?`,
     [
       p.name,
       p.contactPerson,
@@ -159,28 +184,26 @@ export async function updateBrand(db: DbClient, id: number, p: BrandPayload) {
       id,
     ],
   );
+  const { rows } = await db.query("SELECT * FROM brands WHERE id = ?", [id]);
   return { brand: assertFound(rows[0], "Brand") };
 }
 
 export async function deleteBrand(db: DbClient, id: number) {
-  const { rows } = await db.query<{ id: number }>(
-    "DELETE FROM brands WHERE id = $1 RETURNING id",
-    [id],
-  );
-  assertFound(rows[0], "Brand");
+  const res = await db.query("DELETE FROM brands WHERE id = ?", [id]);
+  if (!res.rowCount) assertFound(undefined, "Brand");
   return { ok: true };
 }
 
 export async function listOpportunities(db: DbClient) {
   const { rows } = await db.query(
     `SELECT o.*, b.name AS brand_name,
-       (SELECT COUNT(*)::int FROM opportunity_views v WHERE v.opportunity_id = o.id) AS views_count,
-       (SELECT COUNT(*)::int FROM applications a WHERE a.opportunity_id = o.id AND a.decision = 'accepted') AS accepted_count,
-       (SELECT COUNT(*)::int FROM applications a WHERE a.opportunity_id = o.id AND a.decision = 'passed') AS passed_count,
-       (SELECT COUNT(*)::int FROM applications a WHERE a.opportunity_id = o.id AND a.stage = 'Shortlisted') AS shortlisted_count,
-       (SELECT COUNT(*)::int FROM applications a WHERE a.opportunity_id = o.id AND a.stage IN ('Accepted', 'In Progress')) AS selected_count,
-       (SELECT COUNT(*)::int FROM applications a WHERE a.opportunity_id = o.id AND a.stage = 'Completed') AS completed_count,
-       (SELECT COUNT(*)::int FROM applications a WHERE a.opportunity_id = o.id AND a.stage = 'Rejected / Cancelled') AS rejected_count
+       (SELECT CAST(COUNT(*) AS SIGNED) FROM opportunity_views v WHERE v.opportunity_id = o.id) AS views_count,
+       (SELECT CAST(COUNT(*) AS SIGNED) FROM applications a WHERE a.opportunity_id = o.id AND a.decision = 'accepted') AS accepted_count,
+       (SELECT CAST(COUNT(*) AS SIGNED) FROM applications a WHERE a.opportunity_id = o.id AND a.decision = 'passed') AS passed_count,
+       (SELECT CAST(COUNT(*) AS SIGNED) FROM applications a WHERE a.opportunity_id = o.id AND a.stage = 'Shortlisted') AS shortlisted_count,
+       (SELECT CAST(COUNT(*) AS SIGNED) FROM applications a WHERE a.opportunity_id = o.id AND a.stage IN ('Accepted', 'In Progress')) AS selected_count,
+       (SELECT CAST(COUNT(*) AS SIGNED) FROM applications a WHERE a.opportunity_id = o.id AND a.stage = 'Completed') AS completed_count,
+       (SELECT CAST(COUNT(*) AS SIGNED) FROM applications a WHERE a.opportunity_id = o.id AND a.stage = 'Rejected / Cancelled') AS rejected_count
      FROM opportunities o JOIN brands b ON b.id = o.brand_id ORDER BY o.created_at DESC`,
   );
   return { opportunities: rows };
@@ -195,15 +218,15 @@ export async function createOpportunity(
     p.status === "published" ? "Published" : "New Opportunity";
   const opportunity = await db.transaction(async (tx) => {
     const { rows: brandRows } = await tx.query<{ id: number }>(
-      "SELECT id FROM brands WHERE id = $1",
+      "SELECT id FROM brands WHERE id = ?",
       [p.brandId],
     );
     assertFound(brandRows[0], "Brand");
 
-    const { rows } = await tx.query<{ id: number }>(
+    const res = await tx.query(
       `INSERT INTO opportunities
         (brand_id, title, description, image_url, platform, niche, min_followers, max_followers, location, deliverables, compensation, deadline, slots, eligibility, start_date, end_date, status, pipeline_stage, created_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) RETURNING *`,
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [
         p.brandId,
         p.title,
@@ -225,6 +248,10 @@ export async function createOpportunity(
         pipelineStage,
         adminId,
       ],
+    );
+    const { rows } = await tx.query<{ id: number }>(
+      "SELECT * FROM opportunities WHERE id = ?",
+      [res.insertId],
     );
     if (p.status === "published") {
       await notifyRole(
@@ -253,11 +280,11 @@ export async function updateOpportunity(
   id: number,
   p: OpportunityPayload,
 ) {
-  const { rows } = await db.query(
+  await db.query(
     `UPDATE opportunities
-     SET brand_id=$1, title=$2, description=$3, image_url=$4, platform=$5, niche=$6, min_followers=$7, max_followers=$8,
-         location=$9, deliverables=$10, compensation=$11, deadline=$12, slots=$13, eligibility=$14, start_date=$15, end_date=$16, status=$17
-     WHERE id=$18 RETURNING *`,
+     SET brand_id=?, title=?, description=?, image_url=?, platform=?, niche=?, min_followers=?, max_followers=?,
+         location=?, deliverables=?, compensation=?, deadline=?, slots=?, eligibility=?, start_date=?, end_date=?, status=?
+     WHERE id=?`,
     [
       p.brandId,
       p.title,
@@ -279,6 +306,9 @@ export async function updateOpportunity(
       id,
     ],
   );
+  const { rows } = await db.query("SELECT * FROM opportunities WHERE id = ?", [
+    id,
+  ]);
   return { opportunity: assertFound(rows[0], "Opportunity") };
 }
 
@@ -295,15 +325,21 @@ export async function setOpportunityStatus(
         ? "New Opportunity"
         : undefined;
   const opportunity = await db.transaction(async (tx) => {
-    const { rows } = stage
-      ? await tx.query<{ id: number; title: string }>(
-          "UPDATE opportunities SET status=$1, pipeline_stage=$2 WHERE id=$3 RETURNING *",
-          [status, stage, id],
-        )
-      : await tx.query<{ id: number; title: string }>(
-          "UPDATE opportunities SET status=$1 WHERE id=$2 RETURNING *",
-          [status, id],
-        );
+    if (stage) {
+      await tx.query(
+        "UPDATE opportunities SET status=?, pipeline_stage=? WHERE id=?",
+        [status, stage, id],
+      );
+    } else {
+      await tx.query("UPDATE opportunities SET status=? WHERE id=?", [
+        status,
+        id,
+      ]);
+    }
+    const { rows } = await tx.query<{ id: number; title: string }>(
+      "SELECT * FROM opportunities WHERE id = ?",
+      [id],
+    );
     const updated = assertFound(rows[0], "Opportunity");
     if (status === "published") {
       await notifyRole(
@@ -328,11 +364,8 @@ export async function setOpportunityStatus(
 }
 
 export async function deleteOpportunity(db: DbClient, id: number) {
-  const { rows } = await db.query<{ id: number }>(
-    "DELETE FROM opportunities WHERE id = $1 RETURNING id",
-    [id],
-  );
-  assertFound(rows[0], "Opportunity");
+  const res = await db.query("DELETE FROM opportunities WHERE id = ?", [id]);
+  if (!res.rowCount) assertFound(undefined, "Opportunity");
   return { ok: true };
 }
 
@@ -344,6 +377,21 @@ export async function getPipeline(
     status: string;
   },
 ) {
+  const where = ["a.decision = 'accepted'"];
+  const params: unknown[] = [];
+  if (filters.brandId !== null) {
+    where.push("o.brand_id = ?");
+    params.push(filters.brandId);
+  }
+  if (filters.opportunityId !== null) {
+    where.push("a.opportunity_id = ?");
+    params.push(filters.opportunityId);
+  }
+  if (filters.status) {
+    where.push("a.stage = ?");
+    params.push(filters.status);
+  }
+
   const [{ rows: applications }, { rows: opportunityCards }] =
     await Promise.all([
       db.query(
@@ -359,12 +407,9 @@ export async function getPipeline(
        JOIN influencer_profiles ip ON ip.user_id = a.influencer_user_id
        LEFT JOIN scorecards sc ON sc.user_id = a.influencer_user_id
        LEFT JOIN campaign_feedback cf ON cf.application_id = a.id
-       WHERE a.decision = 'accepted'
-         AND ($1::int IS NULL OR o.brand_id = $1)
-         AND ($2::int IS NULL OR a.opportunity_id = $2)
-         AND ($3 = '' OR a.stage = $3)
+       WHERE ${where.join(" AND ")}
        ORDER BY a.updated_at DESC`,
-        [filters.brandId, filters.opportunityId, filters.status],
+        params,
       ),
       db.query(
         "SELECT o.id, o.title, o.pipeline_stage, o.status, o.brand_id, b.name AS brand_name, o.created_at FROM opportunities o JOIN brands b ON b.id = o.brand_id",
@@ -395,17 +440,17 @@ export async function updateApplication(
       stage: string;
       title: string;
     }>(
-      "SELECT a.*, o.title FROM applications a JOIN opportunities o ON o.id = a.opportunity_id WHERE a.id = $1",
+      "SELECT a.*, o.title FROM applications a JOIN opportunities o ON o.id = a.opportunity_id WHERE a.id = ?",
       [appId],
     );
     const current = assertFound(appRows[0], "Application");
 
     const nextStage = input.stage || current.stage;
-    const { rows: saved } = await tx.query(
+    await tx.query(
       `UPDATE applications
-       SET stage = $1, assigned_deliverables = COALESCE($2, assigned_deliverables),
-           progress_note = COALESCE($3, progress_note), updated_at = NOW()
-       WHERE id = $4 RETURNING *`,
+       SET stage = ?, assigned_deliverables = COALESCE(?, assigned_deliverables),
+           progress_note = COALESCE(?, progress_note), updated_at = NOW(3)
+       WHERE id = ?`,
       [
         nextStage,
         input.assignedDeliverables ?? null,
@@ -413,13 +458,17 @@ export async function updateApplication(
         appId,
       ],
     );
+    const { rows: saved } = await tx.query(
+      "SELECT * FROM applications WHERE id = ?",
+      [appId],
+    );
 
     if (input.rating) {
       const numRating = Math.min(5, Math.max(1, Number(input.rating)));
       await tx.query(
         `INSERT INTO campaign_feedback (application_id, rating, comment, excellent_bonus, created_by)
-         VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (application_id) DO UPDATE SET rating=$2, comment=$3, excellent_bonus=$4`,
+         VALUES (?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE rating = VALUES(rating), comment = VALUES(comment), excellent_bonus = VALUES(excellent_bonus)`,
         [
           appId,
           numRating,
@@ -432,7 +481,7 @@ export async function updateApplication(
 
     if (nextStage === "Completed" && current.stage !== "Completed") {
       await tx.query(
-        "UPDATE scorecards SET completed_campaigns = completed_campaigns + 1, updated_at = NOW() WHERE user_id = $1",
+        "UPDATE scorecards SET completed_campaigns = completed_campaigns + 1, updated_at = NOW(3) WHERE user_id = ?",
         [current.influencer_user_id],
       );
       const rules: Array<[string, string]> = [

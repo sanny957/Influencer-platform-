@@ -1,0 +1,300 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light;
+  --bg: #f4f7fc;
+  --bg-2: #e9eff9;
+  --surface: rgba(255, 255, 255, 0.88);
+  --panel: #ffffff;
+  --panel-muted: #f1f5fb;
+  --ink: #0b1324;
+  --ink-soft: #334155;
+  --muted: #64748b;
+  --line: rgba(37, 99, 235, 0.14);
+  /* Light Mode: Blue main theme */
+  --accent: #2563eb;
+  --accent-btn: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-soft: rgba(37, 99, 235, 0.10);
+  --btn-ink: #ffffff;
+  --sky: #0ea5e9;
+  --emerald-cta: #18b46b;
+  --emerald-cta-hover: #139b5b;
+  --gold: #d98e32;
+  --gold-bright: #e8b04a;
+  --gold-soft: #f2c9a0;
+  --bronze: #8c5a2b;
+  --success: #15803d;
+  --success-soft: #dcfce7;
+  --warning: #b45309;
+  --warning-soft: #fef3c7;
+  --danger: #be123c;
+  --danger-soft: #ffe4e6;
+  --nav: #0b1324;
+  --shadow: 0 4px 24px rgba(15, 23, 42, 0.06);
+  --radius-card: 12px;
+  --radius-control: 8px;
+  --sf-pro: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, "Segoe UI", Roboto, sans-serif;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  /* Dark Mode: Refined Black & Muted Gold (neutral text + subtle gold accents) */
+  --bg: #070709;
+  --bg-2: #0d0d11;
+  --surface: rgba(16, 16, 20, 0.84);
+  --panel: #101014;
+  --panel-muted: #18181f;
+  --ink: #f8fafc;
+  --ink-soft: #cbd5e1;
+  --muted: #94a3b8;
+  --line: rgba(255, 255, 255, 0.09);
+  --accent: #e2b659;
+  --accent-btn: #d4a24c;
+  --accent-hover: #e2b659;
+  --accent-soft: rgba(212, 162, 76, 0.14);
+  --btn-ink: #09090b;
+  --sky: #e2b659;
+  --emerald-cta: #1dc476;
+  --emerald-cta-hover: #28d684;
+  --success: #4ade80;
+  --success-soft: rgba(22, 163, 74, 0.16);
+  --warning: #e2b659;
+  --warning-soft: rgba(212, 162, 76, 0.14);
+  --danger: #fb7185;
+  --danger-soft: rgba(225, 29, 72, 0.16);
+  --nav: #09090c;
+  --shadow: 0 6px 28px rgba(0, 0, 0, 0.55);
+}
+
+html {
+  scroll-behavior: smooth;
+  font-family: var(--sf-pro);
+  -webkit-font-smoothing: antialiased;
+}
+
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font: 400 14px / 1.6 var(--sf-pro);
+  min-height: 100vh;
+  margin: 0;
+  overflow-x: hidden;
+}
+
+.rounded-2xl,
+.rounded-xl {
+  border-radius: var(--radius-card);
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+button,
+input,
+select,
+textarea,
+.rounded-lg {
+  border-radius: var(--radius-control);
+}
+
+.glass-panel {
+  background: var(--surface);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+}
+
+.bg-grid-pattern {
+  background-image:
+    linear-gradient(to right, var(--line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--line) 1px, transparent 1px);
+  background-size: 56px 56px;
+  mask-image: radial-gradient(ellipse 75% 60% at 50% 25%, #000 20%, transparent 100%);
+  -webkit-mask-image: radial-gradient(ellipse 75% 60% at 50% 25%, #000 20%, transparent 100%);
+}
+
+@keyframes float-particle {
+
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+    opacity: 0.18;
+  }
+
+  50% {
+    transform: translate3d(18px, -36px, 0);
+    opacity: 0.55;
+  }
+}
+
+.live-dot {
+  position: absolute;
+  border-radius: 9999px;
+  animation: float-particle 18s ease-in-out infinite;
+}
+
+.gradient-text {
+  background: linear-gradient(90deg, var(--accent), var(--sky));
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+}
+
+:root[data-theme="dark"] .gradient-text {
+  background: linear-gradient(90deg, #f8fafc, #e2b659);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+}
+
+.menu-route {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: var(--radius-control);
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  display: flex;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.menu-route:hover {
+  border-color: var(--accent);
+}
+
+.medal-bronze {
+  background: rgba(140, 90, 43, 0.14);
+  color: var(--bronze);
+  border-color: rgba(140, 90, 43, 0.35);
+}
+
+:root[data-theme="dark"] .medal-bronze {
+  background: rgba(217, 142, 50, 0.16);
+  color: var(--gold-soft);
+  border-color: rgba(242, 201, 160, 0.4);
+}
+
+/* Consistent semantic token mapping across light (Blue) & dark (Black/Gold) modes */
+.bg-slate-50 {
+  background-color: var(--bg) !important;
+}
+
+.bg-slate-100,
+.hover\:bg-slate-100:hover {
+  background-color: var(--panel-muted) !important;
+}
+
+.bg-slate-200,
+.bg-slate-200\/70 {
+  background-color: var(--panel-muted) !important;
+}
+
+.bg-white {
+  background-color: var(--panel) !important;
+  box-shadow: var(--shadow);
+}
+
+.bg-slate-900 {
+  background-color: var(--nav) !important;
+}
+
+.bg-indigo-600,
+.bg-blue-600 {
+  background-color: var(--accent-btn) !important;
+  color: var(--btn-ink) !important;
+}
+
+.bg-indigo-600:hover,
+.bg-blue-600:hover,
+.bg-blue-500:hover {
+  background-color: var(--accent-hover) !important;
+  color: var(--btn-ink) !important;
+}
+
+.bg-indigo-50,
+.bg-indigo-50\/40 {
+  background-color: var(--accent-soft) !important;
+}
+
+.text-indigo-700,
+.text-indigo-600,
+.text-blue-500,
+.text-blue-400 {
+  color: var(--accent) !important;
+}
+
+.text-indigo-900,
+.text-indigo-800 {
+  color: var(--ink) !important;
+}
+
+.bg-emerald-600 {
+  background-color: var(--emerald-cta) !important;
+  color: #ffffff !important;
+}
+
+.bg-emerald-600:hover {
+  background-color: var(--emerald-cta-hover) !important;
+}
+
+.bg-emerald-50 {
+  background-color: var(--success-soft) !important;
+}
+
+.text-emerald-700,
+.text-emerald-600 {
+  color: var(--success) !important;
+}
+
+.bg-amber-50 {
+  background-color: var(--warning-soft) !important;
+}
+
+.text-amber-800,
+.text-amber-700 {
+  color: var(--warning) !important;
+}
+
+.bg-red-50 {
+  background-color: var(--danger-soft) !important;
+}
+
+.text-red-700,
+.text-red-600 {
+  color: var(--danger) !important;
+}
+
+.text-slate-900,
+.text-slate-800 {
+  color: var(--ink) !important;
+}
+
+.text-slate-700,
+.text-slate-600 {
+  color: var(--ink-soft) !important;
+}
+
+.text-slate-500,
+.text-slate-400 {
+  color: var(--muted) !important;
+}
+
+.border-slate-200,
+.border-slate-100,
+.border-slate-300,
+.border-indigo-200,
+.border-indigo-300,
+.border-emerald-200,
+.border-amber-200 {
+  border-color: var(--line) !important;
+}
+
+input,
+select,
+textarea {
+  background-color: var(--panel-muted);
+  color: var(--ink);
+  border-color: var(--line);
+}

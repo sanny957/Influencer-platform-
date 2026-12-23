@@ -23,7 +23,7 @@ export async function createNotification(
   message: string,
 ): Promise<void> {
   await db.query(
-    "INSERT INTO notifications (user_id, type, title, message) VALUES ($1, $2, $3, $4)",
+    "INSERT INTO notifications (user_id, type, title, message) VALUES (?, ?, ?, ?)",
     [userId, type, title, message],
   );
 }
@@ -37,7 +37,7 @@ export async function notifyRole(
 ): Promise<void> {
   await db.query(
     `INSERT INTO notifications (user_id, type, title, message)
-     SELECT id, $1, $2, $3 FROM users WHERE role = $4 AND status = 'active'`,
+     SELECT id, ?, ?, ? FROM users WHERE role = ? AND status = 'active'`,
     [type, title, message, role],
   );
 }
@@ -56,12 +56,12 @@ export async function markNotificationsRead(
 ): Promise<void> {
   if (notificationId !== undefined) {
     await db.query(
-      "UPDATE notifications SET is_read = TRUE WHERE id = $1 AND user_id = $2",
+      "UPDATE notifications SET is_read = TRUE WHERE id = ? AND user_id = ?",
       [notificationId, userId],
     );
     return;
   }
-  await db.query("UPDATE notifications SET is_read = TRUE WHERE user_id = $1", [
+  await db.query("UPDATE notifications SET is_read = TRUE WHERE user_id = ?", [
     userId,
   ]);
 }
@@ -75,7 +75,7 @@ export async function logAudit(
   details = "",
 ): Promise<void> {
   await db.query(
-    "INSERT INTO audit_logs (actor_user_id, action, entity_type, entity_id, details) VALUES ($1, $2, $3, $4, $5)",
+    "INSERT INTO audit_logs (actor_user_id, action, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?)",
     [actorUserId, action, entityType, String(entityId), details],
   );
 }
@@ -85,12 +85,12 @@ export async function getActiveSubscription(
   userId: number,
 ): Promise<SubscriptionRow | null> {
   await db.query(
-    "UPDATE subscriptions SET status = 'expired' WHERE user_id = $1 AND status = 'active' AND expires_at <= NOW()",
+    "UPDATE subscriptions SET status = 'expired' WHERE user_id = ? AND status = 'active' AND expires_at <= NOW(3)",
     [userId],
   );
   const { rows } = await db.query<SubscriptionRow>(
     `SELECT * FROM subscriptions
-     WHERE user_id = $1 AND status = 'active' AND expires_at > NOW()
+     WHERE user_id = ? AND status = 'active' AND expires_at > NOW(3)
      ORDER BY expires_at DESC LIMIT 1`,
     [userId],
   );
@@ -115,23 +115,26 @@ export async function awardPoints(
   let pts = pointsDelta;
   if (pts === null || pts === undefined) {
     const { rows } = await db.query<{ points: number }>(
-      "SELECT points FROM points_rules WHERE rule_key = $1",
+      "SELECT points FROM points_rules WHERE rule_key = ?",
       [ruleKey],
     );
     pts = rows[0]?.points ?? 0;
   }
   await db.query(
     `INSERT INTO points_transactions (user_id, application_id, rule_key, points, reason, awarded_by)
-     VALUES ($1, $2, $3, $4, $5, $6)`,
+     VALUES (?, ?, ?, ?, ?, ?)`,
     [userId, applicationId, ruleKey, pts, reason, awardedBy],
+  );
+  await db.query(
+    `UPDATE scorecards
+     SET total_points = GREATEST(0, total_points + ?), updated_at = NOW(3)
+     WHERE user_id = ?`,
+    [pts, userId],
   );
   const [{ rows: sc }, { rows: medals }] = await Promise.all([
     db.query<{ total_points: number; current_medal_code: MedalCode }>(
-      `UPDATE scorecards
-       SET total_points = GREATEST(0, total_points + $1), updated_at = NOW()
-       WHERE user_id = $2
-       RETURNING total_points, current_medal_code`,
-      [pts, userId],
+      "SELECT total_points, current_medal_code FROM scorecards WHERE user_id = ?",
+      [userId],
     ),
     db.query<{ code: MedalCode; name: string; min_points: number }>(
       "SELECT code, name, min_points FROM medals ORDER BY min_points DESC",
@@ -146,7 +149,7 @@ export async function awardPoints(
 
   if (nextCode !== prevCode) {
     await db.query(
-      "UPDATE scorecards SET current_medal_code = $1, updated_at = NOW() WHERE user_id = $2",
+      "UPDATE scorecards SET current_medal_code = ?, updated_at = NOW(3) WHERE user_id = ?",
       [nextCode, userId],
     );
     if (totalPoints > 0 && MEDAL_RANK[nextCode] > MEDAL_RANK[prevCode]) {
@@ -168,23 +171,23 @@ export async function qualifyReferralOnSubscription(
   referredUserId: number,
 ): Promise<{ id: number; referrer_user_id: number } | null> {
   const { rows } = await db.query<{ id: number; referrer_user_id: number }>(
-    "SELECT id, referrer_user_id FROM referrals WHERE referred_user_id = $1 AND status = 'pending'",
+    "SELECT id, referrer_user_id FROM referrals WHERE referred_user_id = ? AND status = 'pending'",
     [referredUserId],
   );
   const referral = rows[0];
   if (!referral) return null;
 
-  await db.query("UPDATE referrals SET status = 'qualified' WHERE id = $1", [
+  await db.query("UPDATE referrals SET status = 'qualified' WHERE id = ?", [
     referral.id,
   ]);
   const { rows: existingReward } = await db.query<{ id: number }>(
-    "SELECT id FROM referral_rewards WHERE referral_id = $1",
+    "SELECT id FROM referral_rewards WHERE referral_id = ?",
     [referral.id],
   );
   if (existingReward.length > 0) return referral;
 
   await db.query(
-    "INSERT INTO referral_rewards (referral_id, referrer_user_id, amount_rs, status) VALUES ($1, $2, $3, 'pending')",
+    "INSERT INTO referral_rewards (referral_id, referrer_user_id, amount_rs, status) VALUES (?, ?, ?, 'pending')",
     [referral.id, referral.referrer_user_id, REFERRAL_REWARD_RS],
   );
   await createNotification(

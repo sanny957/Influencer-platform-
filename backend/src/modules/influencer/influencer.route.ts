@@ -9,10 +9,12 @@ import {
   listInfluencerOpportunities,
   requestCompletion,
   respondToOpportunity,
+  syncSocialAccount,
 } from "./influencer.service.ts";
 import {
   validateRequestCompletion,
   validateRespondOpportunity,
+  validateSocialSync,
 } from "./influencer.validation.ts";
 
 export function createInfluencerRoutes(
@@ -52,6 +54,12 @@ export function createInfluencerRoutes(
 
   router.get("/referrals", async (req, res) => {
     res.json(await getInfluencerReferrals(db, req.user!.id));
+  });
+
+  router.post("/social-sync", async (req, res) => {
+    res.json(
+      await syncSocialAccount(db, req.user!.id, validateSocialSync(req.body)),
+    );
   });
 
   router.post("/notifications/read-all", async (req, res) => {

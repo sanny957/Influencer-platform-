@@ -185,12 +185,14 @@ export function ReportsTab({
   busy,
   onApply,
   onExportCsv,
+  onExportPdf,
 }: {
   reports: AdminReportsData;
   initialRange: { from: string; to: string };
   busy: boolean;
   onApply: (range: { from: string; to: string }) => void;
   onExportCsv: (range: { from: string; to: string }) => void;
+  onExportPdf: (range: { from: string; to: string }) => void;
 }) {
   const [dateRange, setDateRange] = useState(initialRange);
 
@@ -232,6 +234,14 @@ export function ReportsTab({
             className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 text-white px-3 py-1.5 text-xs font-semibold disabled:opacity-50 cursor-pointer"
           >
             <Download className="h-3.5 w-3.5" /> Export CSV
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => onExportPdf(dateRange)}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 text-white px-3 py-1.5 text-xs font-semibold disabled:opacity-50 cursor-pointer"
+          >
+            <Download className="h-3.5 w-3.5" /> Export PDF
           </button>
         </div>
       </div>

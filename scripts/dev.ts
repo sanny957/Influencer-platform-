@@ -2,24 +2,20 @@ import { spawn, type ChildProcess } from "node:child_process";
 import path from "node:path";
 
 const rootDir = path.resolve(import.meta.dirname, "..");
-const viteBin = path.join(
-  rootDir,
-  "frontend",
-  "node_modules",
-  "vite",
-  "bin",
-  "vite.js",
-);
 
 const spawnNode = (script: string, cwd: string): ChildProcess =>
   spawn(process.execPath, [script], { cwd, stdio: "inherit" });
+
+const viteBin = (dir: string): string =>
+  path.join(rootDir, dir, "node_modules", "vite", "bin", "vite.js");
 
 const children = [
   spawnNode(
     path.join(rootDir, "backend", "src", "index.ts"),
     path.join(rootDir, "backend"),
   ),
-  spawnNode(viteBin, path.join(rootDir, "frontend")),
+  spawnNode(viteBin("frontend"), path.join(rootDir, "frontend")),
+  spawnNode(viteBin("admin-frontend"), path.join(rootDir, "admin-frontend")),
 ];
 
 let shuttingDown = false;

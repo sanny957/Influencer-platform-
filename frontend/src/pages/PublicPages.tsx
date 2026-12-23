@@ -20,12 +20,7 @@ import {
 } from "../lib/firebase";
 import type { PublicSummary, Theme } from "../types";
 
-export type PublicView =
-  | "landing"
-  | "register"
-  | "login"
-  | "admin-login"
-  | "forgot";
+export type PublicView = "landing" | "register" | "login" | "forgot";
 
 interface FirebaseOnboarding {
   idToken: string;
@@ -42,7 +37,7 @@ type FirebaseLoginResponse =
 
 async function exchangeFirebaseIdToken(
   idToken: string,
-  role: "admin" | "influencer" | undefined,
+  role: "admin" | "influencer" | "brand" | undefined,
   onNeedsOnboarding: (data: FirebaseOnboarding) => void,
   onAuthSuccess: () => void,
 ): Promise<void> {
@@ -180,17 +175,10 @@ export function PublicPages({
             <div className="flex items-center gap-2 sm:gap-3 text-xs sm:text-sm shrink-0">
               <button
                 onClick={() => setView("login")}
-                className="hidden sm:inline px-2.5 py-1.5 font-semibold whitespace-nowrap cursor-pointer"
+                className="px-2.5 py-1.5 font-semibold whitespace-nowrap cursor-pointer"
                 style={{ color: "var(--ink-soft)" }}
               >
                 Sign In
-              </button>
-              <button
-                onClick={() => setView("admin-login")}
-                className="px-2 py-1.5 font-semibold whitespace-nowrap cursor-pointer"
-                style={{ color: "var(--ink-soft)" }}
-              >
-                Admin CRM
               </button>
               <button
                 onClick={onToggleTheme}
@@ -235,10 +223,11 @@ export function PublicPages({
             className="text-base md:text-lg mb-8 max-w-2xl leading-relaxed"
             style={{ color: "var(--ink-soft)" }}
           >
-            Register free to preview {summary.publishedOpportunities} open
-            campaigns. Activate your ₹{summary.subscriptionPriceRs} Creator Pass
-            to unlock briefs, accept or pass opportunities, earn performance
-            medals, and collect ₹{summary.referralRewardRs} per paid referral.
+            Where brands discover vetted creators and launch briefs free — and
+            creators register free to preview {summary.publishedOpportunities}{" "}
+            campaigns, unlock full briefs with a ₹{summary.subscriptionPriceRs}{" "}
+            Creator Pass, earn medals, and collect ₹{summary.referralRewardRs}{" "}
+            per referral.
           </p>
 
           <div className="flex flex-col sm:flex-row gap-3 w-full sm:w-auto">
@@ -450,8 +439,8 @@ export function PublicPages({
               {
                 icon: ShieldCheck,
                 color: "#D98E32",
-                title: "Full-Lifecycle Admin CRM",
-                desc: "Manage brands, 8-stage Kanban pipelines, deliverables, and CSV revenue exports.",
+                title: "Verified Brand Collaborations",
+                desc: "Track shortlists, assigned deliverables, deadlines, and brand feedback scores in one workspace.",
               },
               {
                 icon: Award,
@@ -517,11 +506,8 @@ export function PublicPages({
     return <ForgotPasswordForm setView={navigate} />;
   }
 
-  const role = view === "admin-login" ? "admin" : "influencer";
   return (
     <LoginForm
-      key={role}
-      role={role}
       setView={navigate}
       onAuthSuccess={onAuthSuccess}
       onStartOnboarding={startFirebaseOnboarding}
@@ -542,6 +528,20 @@ function RegisterForm({
 }) {
   const initialRef =
     new URLSearchParams(window.location.search).get("ref") || "";
+  const [accountType, setAccountType] = useState<"influencer" | "brand">(
+    "influencer",
+  );
+  const [brandForm, setBrandForm] = useState({
+    name: "",
+    contactPerson: "",
+    email: "",
+    password: "",
+    phone: "",
+    industry: "Consumer Brands",
+    location: "",
+    website: "",
+    description: "",
+  });
   const [form, setForm] = useState({
     fullName: onboarding?.fullName || "",
     email: onboarding?.email || "",
@@ -574,6 +574,16 @@ function RegisterForm({
     setLoading(true);
     let rollbackFirebase: (() => Promise<void>) | null = null;
     try {
+      if (accountType === "brand") {
+        const data = await api<{ token: string }>("/api/auth/register-brand", {
+          method: "POST",
+          body: JSON.stringify(brandForm),
+        });
+        setToken(data.token);
+        onAuthSuccess();
+        return;
+      }
+
       const { email, password, ...profileFields } = form;
       const numericFollowers = Number(form.totalFollowers);
       let data: { token: string };
@@ -646,11 +656,14 @@ function RegisterForm({
         <div className="flex items-center justify-between">
           <div>
             <h2 className="text-2xl font-bold text-slate-900">
-              Influencer Registration
+              {accountType === "brand"
+                ? "Brand Registration"
+                : "Creator Registration"}
             </h2>
             <p className="text-sm text-slate-500 mt-1">
-              Registration is free. Subscribe for ₹99 inside your dashboard to
-              unlock campaigns.
+              {accountType === "brand"
+                ? "Free for brands — discover verified creators and launch campaigns."
+                : "Registration is free. Subscribe for ₹99 inside your dashboard to unlock campaigns."}
             </p>
           </div>
           <button
@@ -661,6 +674,181 @@ function RegisterForm({
           </button>
         </div>
 
+        {!onboarding && (
+          <div className="mt-4 grid grid-cols-2 gap-2 rounded-xl bg-slate-100 p-1">
+            <button
+              type="button"
+              onClick={() => {
+                setError("");
+                setAccountType("influencer");
+              }}
+              className={`rounded-lg py-2 text-xs font-bold cursor-pointer ${accountType === "influencer" ? "bg-white text-slate-900 shadow-xs" : "text-slate-600"}`}
+            >
+              Creator (₹99 Pass)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setError("");
+                setAccountType("brand");
+              }}
+              className={`rounded-lg py-2 text-xs font-bold cursor-pointer ${accountType === "brand" ? "bg-white text-slate-900 shadow-xs" : "text-slate-600"}`}
+            >
+              Brand (Free Discovery)
+            </button>
+          </div>
+        )}
+
+        {accountType === "brand" ? (
+          <form onSubmit={submit} className="mt-6 grid gap-4 sm:grid-cols-2">
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">
+                Brand Name *
+              </label>
+              <input
+                required
+                value={brandForm.name}
+                onChange={(e) =>
+                  setBrandForm((b) => ({ ...b, name: e.target.value }))
+                }
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                placeholder="Aura Botanicals"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">
+                Contact Person *
+              </label>
+              <input
+                required
+                value={brandForm.contactPerson}
+                onChange={(e) =>
+                  setBrandForm((b) => ({ ...b, contactPerson: e.target.value }))
+                }
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                placeholder="Rhea Sen"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">
+                Work Email *
+              </label>
+              <input
+                required
+                type="email"
+                value={brandForm.email}
+                onChange={(e) =>
+                  setBrandForm((b) => ({ ...b, email: e.target.value }))
+                }
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                placeholder="partnerships@brand.in"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">
+                Password * (min 6 chars)
+              </label>
+              <input
+                required
+                minLength={6}
+                type="password"
+                value={brandForm.password}
+                onChange={(e) =>
+                  setBrandForm((b) => ({ ...b, password: e.target.value }))
+                }
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">
+                Phone *
+              </label>
+              <input
+                required
+                value={brandForm.phone}
+                onChange={(e) =>
+                  setBrandForm((b) => ({ ...b, phone: e.target.value }))
+                }
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                placeholder="+91 9900112233"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">
+                Industry *
+              </label>
+              <input
+                required
+                value={brandForm.industry}
+                onChange={(e) =>
+                  setBrandForm((b) => ({ ...b, industry: e.target.value }))
+                }
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">
+                Location *
+              </label>
+              <input
+                required
+                value={brandForm.location}
+                onChange={(e) =>
+                  setBrandForm((b) => ({ ...b, location: e.target.value }))
+                }
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                placeholder="Mumbai"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">
+                Website
+              </label>
+              <input
+                value={brandForm.website}
+                onChange={(e) =>
+                  setBrandForm((b) => ({ ...b, website: e.target.value }))
+                }
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                placeholder="https://yourbrand.in"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-medium text-slate-600 mb-1">
+                Brand Description
+              </label>
+              <input
+                value={brandForm.description}
+                onChange={(e) =>
+                  setBrandForm((b) => ({ ...b, description: e.target.value }))
+                }
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                placeholder="Tell creators about your products & campaign goals"
+              />
+            </div>
+            {error && (
+              <div className="sm:col-span-2 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
+                {error}
+              </div>
+            )}
+            <div className="sm:col-span-2 flex items-center justify-between pt-2">
+              <button
+                type="button"
+                onClick={() => setView("login")}
+                className="text-sm text-slate-600 hover:underline cursor-pointer"
+              >
+                Already registered? Sign In
+              </button>
+              <button
+                disabled={loading}
+                className="rounded-lg bg-indigo-600 px-6 py-2.5 text-sm font-semibold text-white hover:bg-indigo-500 disabled:opacity-50 cursor-pointer"
+              >
+                {loading ? "Creating Brand Account..." : "Create Brand Account"}
+              </button>
+            </div>
+          </form>
+        ) : (
+          <>
         {onboarding ? (
           <div className="mt-4 rounded-lg bg-indigo-50 px-3.5 py-2.5 text-xs text-indigo-900">
             Signed in with Firebase as <strong>{onboarding.email}</strong>.
@@ -863,28 +1051,27 @@ function RegisterForm({
             </button>
           </div>
         </form>
+          </>
+        )}
       </div>
     </div>
   );
 }
 
 function LoginForm({
-  role,
   setView,
   onAuthSuccess,
   onStartOnboarding,
 }: {
-  role: "admin" | "influencer";
   setView: (v: PublicView) => void;
   onAuthSuccess: () => void;
   onStartOnboarding: (data: FirebaseOnboarding) => void;
 }) {
-  const [email, setEmail] = useState(
-    role === "admin" ? "admin@influencerhub.in" : "rohan@creator.in",
+  const [loginRole, setLoginRole] = useState<"influencer" | "brand">(
+    "influencer",
   );
-  const [password, setPassword] = useState(
-    role === "admin" ? "Admin@123" : "Creator@123",
-  );
+  const [email, setEmail] = useState("rohan@creator.in");
+  const [password, setPassword] = useState("Creator@123");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -893,12 +1080,12 @@ function LoginForm({
     setError("");
     setLoading(true);
     try {
-      if (isFirebaseConfigured) {
+      if (isFirebaseConfigured && loginRole === "influencer") {
         try {
           const idToken = await firebaseSignInWithEmail(email, password);
           await exchangeFirebaseIdToken(
             idToken,
-            role,
+            loginRole,
             onStartOnboarding,
             onAuthSuccess,
           );
@@ -909,7 +1096,7 @@ function LoginForm({
       }
       const data = await api<{ token: string }>("/api/auth/login", {
         method: "POST",
-        body: JSON.stringify({ email, password, role }),
+        body: JSON.stringify({ email, password, role: loginRole }),
       });
       setToken(data.token);
       onAuthSuccess();
@@ -927,7 +1114,7 @@ function LoginForm({
       const idToken = await firebaseSignInWithGoogle();
       await exchangeFirebaseIdToken(
         idToken,
-        role,
+        loginRole,
         onStartOnboarding,
         onAuthSuccess,
       );
@@ -943,13 +1130,40 @@ function LoginForm({
       <div className="w-full max-w-md rounded-2xl bg-white p-8 shadow-sm border border-slate-200">
         <div className="flex items-center justify-between">
           <h2 className="text-xl font-bold text-slate-900">
-            {role === "admin" ? "Admin CRM Login" : "Influencer Login"}
+            {loginRole === "brand" ? "Brand Login" : "Creator Login"}
           </h2>
           <button
             onClick={() => setView("landing")}
             className="text-sm text-indigo-600 hover:underline cursor-pointer"
           >
             Home
+          </button>
+        </div>
+
+        <div className="mt-4 grid grid-cols-2 gap-2 rounded-xl bg-slate-100 p-1">
+          <button
+            type="button"
+            onClick={() => {
+              setError("");
+              setLoginRole("influencer");
+              setEmail("rohan@creator.in");
+              setPassword("Creator@123");
+            }}
+            className={`rounded-lg py-2 text-xs font-bold cursor-pointer ${loginRole === "influencer" ? "bg-white text-slate-900 shadow-xs" : "text-slate-600"}`}
+          >
+            Creator
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setError("");
+              setLoginRole("brand");
+              setEmail("brand@boat-demo.in");
+              setPassword("Brand@123");
+            }}
+            className={`rounded-lg py-2 text-xs font-bold cursor-pointer ${loginRole === "brand" ? "bg-white text-slate-900 shadow-xs" : "text-slate-600"}`}
+          >
+            Brand
           </button>
         </div>
 
@@ -989,56 +1203,63 @@ function LoginForm({
           >
             {loading ? "Signing in..." : "Sign In"}
           </button>
-          {role === "influencer" && (
-            <>
-              <div className="flex items-center gap-3 text-xs text-slate-400">
-                <div className="h-px flex-1 bg-slate-200" />
-                <span>or</span>
-                <div className="h-px flex-1 bg-slate-200" />
-              </div>
-              <GoogleSignInButton
-                disabled={loading || !isFirebaseConfigured}
-                onClick={() => void loginWithGoogle()}
-              />
-              {!isFirebaseConfigured && (
-                <p className="text-[11px] text-slate-500 text-center">
-                  Firebase / Google login activates once{" "}
-                  <code className="font-mono">VITE_FIREBASE_*</code> keys are
-                  set in <code className="font-mono">.env</code> (demo fallback
-                  is active).
-                </p>
-              )}
-            </>
-          )}
+          <>
+            <div className="flex items-center gap-3 text-xs text-slate-400">
+              <div className="h-px flex-1 bg-slate-200" />
+              <span>or</span>
+              <div className="h-px flex-1 bg-slate-200" />
+            </div>
+            <GoogleSignInButton
+              disabled={loading || !isFirebaseConfigured}
+              onClick={() => void loginWithGoogle()}
+            />
+            {!isFirebaseConfigured && (
+              <p className="text-[11px] text-slate-500 text-center">
+                Firebase / Google login activates once{" "}
+                <code className="font-mono">VITE_FIREBASE_*</code> keys are set
+                in <code className="font-mono">.env</code> (demo fallback is
+                active).
+              </p>
+            )}
+          </>
         </form>
 
         <div className="mt-5 border-t border-slate-100 pt-4 text-xs text-slate-500 space-y-2">
-          {role === "influencer" ? (
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setEmail("rohan@creator.in");
-                  setPassword("Creator@123");
-                }}
-                className="rounded border border-slate-200 px-2 py-1 hover:bg-slate-50 cursor-pointer"
-              >
-                Demo Free Creator (rohan@creator.in)
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setEmail("aarav@creator.in");
-                  setPassword("Creator@123");
-                }}
-                className="rounded border border-slate-200 px-2 py-1 hover:bg-slate-50 cursor-pointer"
-              >
-                Demo Subscribed Creator (aarav@creator.in)
-              </button>
-            </div>
-          ) : (
-            <div>Demo Admin: admin@influencerhub.in / Admin@123</div>
-          )}
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setLoginRole("influencer");
+                setEmail("rohan@creator.in");
+                setPassword("Creator@123");
+              }}
+              className="rounded border border-slate-200 px-2 py-1 hover:bg-slate-50 cursor-pointer"
+            >
+              Demo Free Creator (rohan@creator.in)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setLoginRole("influencer");
+                setEmail("aarav@creator.in");
+                setPassword("Creator@123");
+              }}
+              className="rounded border border-slate-200 px-2 py-1 hover:bg-slate-50 cursor-pointer"
+            >
+              Demo Subscribed Creator (aarav@creator.in)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setLoginRole("brand");
+                setEmail("brand@boat-demo.in");
+                setPassword("Brand@123");
+              }}
+              className="rounded border border-slate-200 px-2 py-1 hover:bg-slate-50 cursor-pointer"
+            >
+              Demo Brand (brand@boat-demo.in)
+            </button>
+          </div>
           <div className="flex justify-between pt-2">
             <button
               onClick={() => setView("forgot")}
@@ -1047,12 +1268,10 @@ function LoginForm({
               Forgot password?
             </button>
             <button
-              onClick={() =>
-                setView(role === "admin" ? "login" : "admin-login")
-              }
+              onClick={() => setView("register")}
               className="text-slate-600 hover:underline cursor-pointer"
             >
-              Switch to {role === "admin" ? "Influencer" : "Admin"} Login
+              Create free account
             </button>
           </div>
         </div>

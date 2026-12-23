@@ -33,9 +33,27 @@ const registerSchema = z.object({
     .min(6, "Password must be at least 6 characters"),
 });
 
+const registerBrandSchema = z.object({
+  name: trimmedString("Brand name"),
+  contactPerson: trimmedString("Contact person"),
+  email: z
+    .string({ error: "Valid email is required" })
+    .trim()
+    .toLowerCase()
+    .pipe(z.email("Valid email is required")),
+  password: z
+    .string({ error: "Password must be at least 6 characters" })
+    .min(6, "Password must be at least 6 characters"),
+  phone: trimmedString("Phone"),
+  industry: trimmedString("Industry"),
+  website: optionalTrimmedString,
+  location: trimmedString("Location"),
+  description: optionalTrimmedString,
+});
+
 const firebaseLoginSchema = z.object({
   idToken: trimmedString("Firebase ID token"),
-  role: z.enum(["admin", "influencer"]).optional(),
+  role: z.enum(["admin", "influencer", "brand"]).optional(),
 });
 
 const firebaseRegisterSchema = z.object({
@@ -49,7 +67,7 @@ const loginSchema = z.object({
     .optional()
     .transform((v) => (v ?? "").trim().toLowerCase()),
   password: z.string().optional().default(""),
-  role: z.enum(["admin", "influencer"]).optional(),
+  role: z.enum(["admin", "influencer", "brand"]).optional(),
 });
 
 const forgotPasswordSchema = z.object({
@@ -67,10 +85,13 @@ const resetPasswordSchema = z.object({
 });
 
 export type RegisterInput = z.infer<typeof registerSchema>;
+export type RegisterBrandInput = z.infer<typeof registerBrandSchema>;
 export type FirebaseRegisterInput = z.infer<typeof firebaseRegisterSchema>;
 
 export const validateRegister = (raw: unknown): RegisterInput =>
   registerSchema.parse(raw ?? {});
+export const validateRegisterBrand = (raw: unknown): RegisterBrandInput =>
+  registerBrandSchema.parse(raw ?? {});
 export const validateLogin = (raw: unknown) => loginSchema.parse(raw ?? {});
 export const validateFirebaseLogin = (raw: unknown) =>
   firebaseLoginSchema.parse(raw ?? {});

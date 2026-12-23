@@ -19,20 +19,47 @@ import { notFoundHandler } from "./middlewares/not-found.ts";
 import {
   corsMiddleware,
   createApiRateLimiter,
+  createAuthRateLimiter,
   helmetMiddleware,
   originValidationMiddleware,
 } from "./middlewares/security.ts";
 import { createAdminCrmRoutes } from "./modules/admin-crm/admin-crm.route.ts";
 import { createAdminOpsRoutes } from "./modules/admin-ops/admin-ops.route.ts";
 import { createAuthRoutes } from "./modules/auth/auth.route.ts";
+import { createBrandRoutes } from "./modules/brand/brand.route.ts";
 import { createInfluencerRoutes } from "./modules/influencer/influencer.route.ts";
 import { createSubscriptionsRoutes } from "./modules/subscriptions/subscriptions.route.ts";
 import type { DbClient } from "./types/index.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST_DIR = path.resolve(__dirname, "../../frontend/dist");
+const ADMIN_DIST_DIR = path.resolve(__dirname, "../../admin-frontend/dist");
+
+export function isAdminSubdomainHost(hostHeader: string | undefined): boolean {
+  const host = (hostHeader ?? "").split(":")[0].trim().toLowerCase();
+  return host === "admin" || host.startsWith("admin.");
+}
+
+function createSpaBundle(distDir: string) {
+  if (!fs.existsSync(distDir)) return null;
+  const assetsDir = path.join(distDir, "assets");
+  const serveStatic = express.static(distDir, {
+    setHeaders: (res, filePath) => {
+      if (filePath.startsWith(assetsDir)) {
+        res.setHeader(
+          "Cache-Control",
+          "public, max-age=31536000, immutable",
+        );
+      } else if (path.basename(filePath) === "index.html") {
+        res.setHeader("Cache-Control", "no-cache");
+      }
+    },
+  });
+  return { serveStatic, indexPath: path.join(distDir, "index.html") };
+}
 
 export interface CreateAppOptions {
+  authRateLimit?: number;
   razorpay?: Partial<RazorpayConfig>;
   firebase?: {
     projectId?: string | null;
@@ -77,13 +104,13 @@ export function createApp(
   app.get("/api/public/summary", async (_req, res) => {
     const [{ rows: opp }, { rows: inf }, { rows: br }] = await Promise.all([
       db.query<{ cnt: number }>(
-        "SELECT COUNT(*)::int AS cnt FROM opportunities WHERE status = 'published'",
+        "SELECT CAST(COUNT(*) AS SIGNED) AS cnt FROM opportunities WHERE status = 'published'",
       ),
       db.query<{ cnt: number }>(
-        "SELECT COUNT(*)::int AS cnt FROM users WHERE role = 'influencer'",
+        "SELECT CAST(COUNT(*) AS SIGNED) AS cnt FROM users WHERE role = 'influencer'",
       ),
       db.query<{ cnt: number }>(
-        "SELECT COUNT(*)::int AS cnt FROM brands WHERE status = 'active'",
+        "SELECT CAST(COUNT(*) AS SIGNED) AS cnt FROM brands WHERE status = 'active'",
       ),
     ]);
     res.json({
@@ -93,6 +120,32 @@ export function createApp(
       subscriptionPriceRs: SUBSCRIPTION_PRICE_RS,
       referralRewardRs: REFERRAL_REWARD_RS,
     });
+  });
+
+  app.get("/api/public/track/:code", async (req, res) => {
+    const code = String(req.params.code || "").trim().toUpperCase();
+    if (!code) {
+      res.status(400).json({ error: "Tracking code is required" });
+      return;
+    }
+    const updateRes = await db.query(
+      "UPDATE campaign_tracking_links SET clicks = clicks + 1 WHERE discount_code = ?",
+      [code],
+    );
+    if (!updateRes.rowCount) {
+      res.status(404).json({ error: "Tracking code not found" });
+      return;
+    }
+    const { rows } = await db.query<{
+      discount_code: string;
+      clicks: number;
+      utm_campaign: string;
+      utm_source: string;
+    }>(
+      "SELECT discount_code, clicks, utm_campaign, utm_source FROM campaign_tracking_links WHERE discount_code = ?",
+      [code],
+    );
+    res.json({ ok: true, link: rows[0] });
   });
 
   app.get("/api/health", async (_req, res) => {
@@ -113,38 +166,47 @@ export function createApp(
     );
 
   const requireAuth = makeAuthMiddleware(db);
-  app.use("/api/auth", createAuthRoutes(db, requireAuth, verifyFirebaseToken));
+  app.use(
+    "/api/auth",
+    createAuthRoutes(
+      db,
+      requireAuth,
+      verifyFirebaseToken,
+      createAuthRateLimiter(options.authRateLimit),
+    ),
+  );
   app.use(
     "/api/subscriptions",
     createSubscriptionsRoutes(db, requireAuth, razorpay),
   );
   app.use("/api/influencer", createInfluencerRoutes(db, requireAuth));
+  app.use("/api/brand", createBrandRoutes(db, requireAuth));
   app.use("/api/admin", createAdminCrmRoutes(db, requireAuth));
   app.use("/api/admin", createAdminOpsRoutes(db, requireAuth));
 
-  if (fs.existsSync(DIST_DIR)) {
-    const assetsDir = path.join(DIST_DIR, "assets");
-    app.use(
-      express.static(DIST_DIR, {
-        setHeaders: (res, filePath) => {
-          if (filePath.startsWith(assetsDir)) {
-            res.setHeader(
-              "Cache-Control",
-              "public, max-age=31536000, immutable",
-            );
-          } else if (path.basename(filePath) === "index.html") {
-            res.setHeader("Cache-Control", "no-cache");
-          }
-        },
-      }),
-    );
+  const frontBundle = createSpaBundle(DIST_DIR);
+  const adminBundle = createSpaBundle(ADMIN_DIST_DIR);
+
+  if (frontBundle || adminBundle) {
     app.use((req, res, next) => {
-      if (req.method !== "GET" || req.path.startsWith("/api/")) {
+      if (req.path.startsWith("/api/")) {
         next();
         return;
       }
-      res.setHeader("Cache-Control", "no-cache");
-      res.sendFile(path.join(DIST_DIR, "index.html"));
+      const wantsAdmin = isAdminSubdomainHost(req.get("host"));
+      const bundle = wantsAdmin ? adminBundle : frontBundle;
+      if (!bundle) {
+        next();
+        return;
+      }
+      bundle.serveStatic(req, res, () => {
+        if (req.method !== "GET") {
+          next();
+          return;
+        }
+        res.setHeader("Cache-Control", "no-cache");
+        res.sendFile(bundle.indexPath);
+      });
     });
   }
 

@@ -28,43 +28,42 @@ interface SeedCreator {
 
 export async function ensureSeedData(db: DbClient): Promise<boolean> {
   await db.query(`
-    INSERT INTO medals (code, name, min_points, rank_order) VALUES
+    INSERT IGNORE INTO medals (code, name, min_points, rank_order) VALUES
       ('BRONZE', 'Bronze Medal', 0, 1),
       ('SILVER', 'Silver Medal', 100, 2),
       ('GOLD', 'Gold Medal', 250, 3)
-    ON CONFLICT (code) DO NOTHING
   `);
 
   await db.query(`
-    INSERT INTO points_rules (rule_key, label, points) VALUES
+    INSERT IGNORE INTO points_rules (rule_key, label, points) VALUES
       ('accept_opportunity', 'Accepting an opportunity', 5),
       ('complete_campaign', 'Completing a campaign', 50),
       ('meet_deadline', 'Meeting campaign deadline', 15),
       ('excellent_feedback', 'Excellent brand feedback', 20),
       ('cancel_after_accept', 'Cancellation after acceptance', -20)
-    ON CONFLICT (rule_key) DO NOTHING
   `);
 
   if (env.NODE_ENV === "production") return false;
 
   const { rows: existingUsers } = await db.query<{ cnt: number }>(
-    "SELECT COUNT(*)::int AS cnt FROM users",
+    "SELECT CAST(COUNT(*) AS SIGNED) AS cnt FROM users",
   );
   if (existingUsers[0].cnt > 0) return false;
 
-  const [adminPass, infPass] = await Promise.all([
+  const [adminPass, infPass, brandPass] = await Promise.all([
     hashPassword("Admin@123"),
     hashPassword("Creator@123"),
+    hashPassword("Brand@123"),
   ]);
 
   await db.transaction(async (tx) => {
-    const { rows: adminRows } = await tx.query<{ id: number }>(
-      "INSERT INTO users (email, password_hash, role) VALUES ($1, $2, 'admin') RETURNING id",
+    const adminRes = await tx.query(
+      "INSERT INTO users (email, password_hash, role) VALUES (?, ?, 'admin')",
       ["admin@influencerhub.in", adminPass],
     );
-    const adminId = adminRows[0].id;
+    const adminId = adminRes.insertId!;
     await tx.query(
-      "INSERT INTO admin_profiles (user_id, full_name, title) VALUES ($1, $2, $3)",
+      "INSERT INTO admin_profiles (user_id, full_name, title) VALUES (?, ?, ?)",
       [adminId, "Ananya Verma", "Head of Creator Partnerships"],
     );
 
@@ -146,18 +145,18 @@ export async function ensureSeedData(db: DbClient): Promise<boolean> {
 
     const creatorIds: number[] = [];
     for (const c of creators) {
-      const { rows: uRows } = await tx.query<{ id: number }>(
-        "INSERT INTO users (email, password_hash, role) VALUES ($1, $2, 'influencer') RETURNING id",
+      const uRes = await tx.query(
+        "INSERT INTO users (email, password_hash, role) VALUES (?, ?, 'influencer')",
         [c.email, infPass],
       );
-      const uid = uRows[0].id;
+      const uid = uRes.insertId!;
       creatorIds.push(uid);
       const refBy =
         c.referredByIndex !== undefined ? creatorIds[c.referredByIndex] : null;
       await tx.query(
         `INSERT INTO influencer_profiles
           (user_id, full_name, phone, instagram_username, youtube_channel, other_socials, total_followers, niche, city, portfolio_url, referral_code, referred_by_user_id)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
         [
           uid,
           c.name,
@@ -175,15 +174,14 @@ export async function ensureSeedData(db: DbClient): Promise<boolean> {
       );
       await tx.query(
         `INSERT INTO scorecards (user_id, total_points, current_medal_code, completed_campaigns, accepted_campaigns)
-         VALUES ($1, $2, $3, $4, $5)`,
+         VALUES (?, ?, ?, ?, ?)`,
         [uid, c.points, c.medal, c.completed, c.accepted],
       );
 
       if (c.subscribed) {
-        const { rows: subRows } = await tx.query<{ id: number }>(
+        const subRes = await tx.query(
           `INSERT INTO subscriptions (user_id, plan_name, amount_rs, status, is_simulated, starts_at, expires_at)
-           VALUES ($1, $2, $3, 'active', TRUE, NOW() - INTERVAL '10 days', NOW() + INTERVAL '20 days')
-           RETURNING id`,
+           VALUES (?, ?, ?, 'active', TRUE, DATE_SUB(NOW(3), INTERVAL 10 DAY), DATE_ADD(NOW(3), INTERVAL 20 DAY))`,
           [
             uid,
             `Creator Pass ₹${SUBSCRIPTION_PRICE_RS}`,
@@ -192,10 +190,10 @@ export async function ensureSeedData(db: DbClient): Promise<boolean> {
         );
         await tx.query(
           `INSERT INTO payments (user_id, subscription_id, gateway, order_id, payment_id, amount_rs, status, is_simulated, webhook_verified)
-           VALUES ($1, $2, 'demo', $3, $4, $5, 'verified', TRUE, TRUE)`,
+           VALUES (?, ?, 'demo', ?, ?, ?, 'verified', TRUE, TRUE)`,
           [
             uid,
-            subRows[0].id,
+            subRes.insertId!,
             `order_seed_${uid}`,
             `pay_seed_${uid}`,
             SUBSCRIPTION_PRICE_RS,
@@ -205,15 +203,15 @@ export async function ensureSeedData(db: DbClient): Promise<boolean> {
     }
 
     // Seed referral + reward for Aarav -> Priya
-    const { rows: refRows } = await tx.query<{ id: number }>(
+    const refRes = await tx.query(
       `INSERT INTO referrals (referrer_user_id, referred_user_id, referral_code, status)
-       VALUES ($1, $2, 'AARAV99', 'qualified') RETURNING id`,
+       VALUES (?, ?, 'AARAV99', 'qualified')`,
       [creatorIds[0], creatorIds[1]],
     );
     await tx.query(
       `INSERT INTO referral_rewards (referral_id, referrer_user_id, amount_rs, status, payout_reference, reviewed_by, paid_at)
-       VALUES ($1, $2, $3, 'paid', 'UPI-REF-100-SEED', $4, NOW() - INTERVAL '5 days')`,
-      [refRows[0].id, creatorIds[0], REFERRAL_REWARD_RS, adminId],
+       VALUES (?, ?, ?, 'paid', 'UPI-REF-100-SEED', ?, DATE_SUB(NOW(3), INTERVAL 5 DAY))`,
+      [refRes.insertId!, creatorIds[0], REFERRAL_REWARD_RS, adminId],
     );
 
     const brandsData = [
@@ -258,14 +256,21 @@ export async function ensureSeedData(db: DbClient): Promise<boolean> {
         "10-minute delivery campaigns across metros",
       ],
     ];
+    const brandUserRes = await tx.query(
+      "INSERT INTO users (email, password_hash, role) VALUES (?, ?, 'brand')",
+      ["brand@boat-demo.in", brandPass],
+    );
+    const brandUserId = brandUserRes.insertId!;
+
     const brandIds: number[] = [];
-    for (const b of brandsData) {
-      const { rows } = await tx.query<{ id: number }>(
-        `INSERT INTO brands (name, contact_person, email, phone, industry, website, location, description, status)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'active') RETURNING id`,
-        b,
+    for (let i = 0; i < brandsData.length; i++) {
+      const b = brandsData[i];
+      const bRes = await tx.query(
+        `INSERT INTO brands (user_id, name, contact_person, email, phone, industry, website, location, description, status)
+         VALUES (?,?,?,?,?,?,?,?,?,'active')`,
+        [i === 0 ? brandUserId : null, ...b],
       );
-      brandIds.push(rows[0].id);
+      brandIds.push(bRes.insertId!);
     }
 
     const oppsData = [
@@ -387,46 +392,56 @@ export async function ensureSeedData(db: DbClient): Promise<boolean> {
 
     const oppIds: number[] = [];
     for (const o of oppsData) {
-      const { rows } = await tx.query<{ id: number }>(
+      const oRes = await tx.query(
         `INSERT INTO opportunities
           (brand_id, title, description, platform, niche, min_followers, max_followers, location, deliverables, compensation, deadline, slots, eligibility, start_date, end_date, status, pipeline_stage, created_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
-         RETURNING id`,
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [...o, adminId],
       );
-      oppIds.push(rows[0].id);
+      oppIds.push(oRes.insertId!);
     }
 
     // Seed views & applications across stages
     await tx.query(
-      "INSERT INTO opportunity_views (opportunity_id, user_id) VALUES ($1,$2), ($3,$2), ($1,$4), ($2,$4), ($3,$5)",
-      [oppIds[0], creatorIds[0], oppIds[1], creatorIds[1], creatorIds[2]],
+      "INSERT INTO opportunity_views (opportunity_id, user_id) VALUES (?,?), (?,?), (?,?), (?,?), (?,?)",
+      [
+        oppIds[0],
+        creatorIds[0],
+        oppIds[1],
+        creatorIds[0],
+        oppIds[0],
+        creatorIds[1],
+        oppIds[1],
+        creatorIds[1],
+        oppIds[1],
+        creatorIds[2],
+      ],
     );
 
-    const { rows: app1 } = await tx.query<{ id: number }>(
+    const app1Res = await tx.query(
       `INSERT INTO applications (opportunity_id, influencer_user_id, decision, stage, assigned_deliverables, progress_note)
-       VALUES ($1, $2, 'accepted', 'Completed', '1 Reel + 2 Stories delivered', 'Published on schedule; strong engagement')
-       RETURNING id`,
+       VALUES (?, ?, 'accepted', 'Completed', '1 Reel + 2 Stories delivered', 'Published on schedule; strong engagement')`,
       [oppIds[0], creatorIds[0]],
     );
+    const app1Id = app1Res.insertId!;
     await tx.query(
       `INSERT INTO campaign_feedback (application_id, rating, comment, excellent_bonus, created_by)
-       VALUES ($1, 5, 'Crisp audio demo and 4.8% engagement rate!', TRUE, $2)`,
-      [app1[0].id, adminId],
+       VALUES (?, 5, 'Crisp audio demo and 4.8% engagement rate!', TRUE, ?)`,
+      [app1Id, adminId],
     );
     await tx.query(
       `INSERT INTO applications (opportunity_id, influencer_user_id, decision, stage, assigned_deliverables, progress_note)
-       VALUES ($1, $2, 'accepted', 'In Progress', '1 YouTube Short in edit', 'Draft script approved')`,
+       VALUES (?, ?, 'accepted', 'In Progress', '1 YouTube Short in edit', 'Draft script approved')`,
       [oppIds[1], creatorIds[1]],
     );
     await tx.query(
       `INSERT INTO applications (opportunity_id, influencer_user_id, decision, stage)
-       VALUES ($1, $2, 'accepted', 'Shortlisted')`,
+       VALUES (?, ?, 'accepted', 'Shortlisted')`,
       [oppIds[2], creatorIds[2]],
     );
     await tx.query(
       `INSERT INTO applications (opportunity_id, influencer_user_id, decision, stage)
-       VALUES ($1, $2, 'accepted', 'Applications Received')`,
+       VALUES (?, ?, 'accepted', 'Applications Received')`,
       [oppIds[4], creatorIds[0]],
     );
 
@@ -434,31 +449,46 @@ export async function ensureSeedData(db: DbClient): Promise<boolean> {
     await tx.query(
       `INSERT INTO points_transactions (user_id, application_id, rule_key, points, reason, awarded_by)
        VALUES
-         ($1, $2, 'accept_opportunity', 5, 'Accepted boAt Airdopes ANC Launch Reel', $3),
-         ($1, $2, 'complete_campaign', 50, 'Completed boAt Airdopes ANC Launch Reel', $3),
-         ($1, $2, 'meet_deadline', 15, 'Delivered before deadline', $3),
-         ($1, $2, 'excellent_feedback', 20, '5/5 brand feedback bonus', $3),
-         ($1, NULL, 'manual_bonus', 55, 'Prior verified campaigns carried over', $3)`,
-      [creatorIds[0], app1[0].id, adminId],
+         (?, ?, 'accept_opportunity', 5, 'Accepted boAt Airdopes ANC Launch Reel', ?),
+         (?, ?, 'complete_campaign', 50, 'Completed boAt Airdopes ANC Launch Reel', ?),
+         (?, ?, 'meet_deadline', 15, 'Delivered before deadline', ?),
+         (?, ?, 'excellent_feedback', 20, '5/5 brand feedback bonus', ?),
+         (?, NULL, 'manual_bonus', 55, 'Prior verified campaigns carried over', ?)`,
+      [
+        creatorIds[0],
+        app1Id,
+        adminId,
+        creatorIds[0],
+        app1Id,
+        adminId,
+        creatorIds[0],
+        app1Id,
+        adminId,
+        creatorIds[0],
+        app1Id,
+        adminId,
+        creatorIds[0],
+        adminId,
+      ],
     );
 
     // Seed notifications & admin note
     await tx.query(
       `INSERT INTO notifications (user_id, type, title, message) VALUES
-         ($1, 'referral_reward_earned', $4, $5),
-         ($2, 'new_opportunity', 'New Campaign Live: Midnight Cravings', 'Zepto Express published a new opportunity matching creators.'),
-         ($3, 'new_registration', 'Seeded Demo Workspace Ready', '4 influencers, 4 brands, and 6 opportunities loaded.')`,
+         (?, 'referral_reward_earned', ?, ?),
+         (?, 'new_opportunity', 'New Campaign Live: Midnight Cravings', 'Zepto Express published a new opportunity matching creators.'),
+         (?, 'new_registration', 'Seeded Demo Workspace Ready', '4 influencers, 4 brands, and 6 opportunities loaded.')`,
       [
         creatorIds[0],
-        creatorIds[1],
-        adminId,
         `₹${REFERRAL_REWARD_RS} Referral Paid`,
         `Your ₹${REFERRAL_REWARD_RS} referral reward for Priya Nair has been marked paid.`,
+        creatorIds[1],
+        adminId,
       ],
     );
 
     await tx.query(
-      "INSERT INTO admin_notes (influencer_user_id, admin_user_id, note) VALUES ($1, $2, $3)",
+      "INSERT INTO admin_notes (influencer_user_id, admin_user_id, note) VALUES (?, ?, ?)",
       [
         creatorIds[0],
         adminId,
@@ -466,8 +496,58 @@ export async function ensureSeedData(db: DbClient): Promise<boolean> {
       ],
     );
 
+    // Seed social sync metrics, fake-engagement sample, UTM links, and competitor ads
     await tx.query(
-      "INSERT INTO audit_logs (actor_user_id, action, entity_type, entity_id, details) VALUES ($1, 'seed_initialized', 'system', '0', 'Demo data seeded')",
+      `UPDATE influencer_profiles
+       SET avg_likes = 3650, avg_comments = 185, engagement_rate = 4.51, audience_authenticity_score = 95, fake_engagement_flag = 'verified', social_synced_at = NOW(3)
+       WHERE user_id = ?`,
+      [creatorIds[0]],
+    );
+    await tx.query(
+      `UPDATE influencer_profiles
+       SET avg_likes = 4800, avg_comments = 240, engagement_rate = 4.20, audience_authenticity_score = 93, fake_engagement_flag = 'verified', social_synced_at = NOW(3)
+       WHERE user_id = ?`,
+      [creatorIds[1]],
+    );
+    await tx.query(
+      `UPDATE influencer_profiles
+       SET avg_likes = 9800, avg_comments = 410, engagement_rate = 4.25, audience_authenticity_score = 96, fake_engagement_flag = 'verified', social_synced_at = NOW(3)
+       WHERE user_id = ?`,
+      [creatorIds[2]],
+    );
+    await tx.query(
+      `UPDATE influencer_profiles
+       SET avg_likes = 900, avg_comments = 3, engagement_rate = 2.82, audience_authenticity_score = 60, fake_engagement_flag = 'review', social_synced_at = NOW(3)
+       WHERE user_id = ?`,
+      [creatorIds[3]],
+    );
+
+    await tx.query(
+      `INSERT INTO social_sync_accounts (user_id, platform, handle, followers, avg_likes, avg_comments, engagement_rate, authenticity_score, sync_mode)
+       VALUES
+         (?, 'Instagram', '@aarav.tech', 85000, 3650, 185, 4.51, 95, 'simulated'),
+         (?, 'YouTube', 'MeeraWellness', 240000, 9800, 410, 4.25, 96, 'simulated')`,
+      [creatorIds[0], creatorIds[2]],
+    );
+
+    await tx.query(
+      `INSERT INTO campaign_tracking_links (opportunity_id, brand_id, influencer_user_id, utm_source, utm_medium, utm_campaign, discount_code, clicks, conversions, revenue_rs)
+       VALUES
+         (?, ?, ?, 'instagram', 'creator_reel', 'boat_anc_launch', 'AARAVBOAT15', 640, 28, 84000),
+         (?, ?, ?, 'youtube', 'creator_integration', 'boat_lunar_run', 'BOATRUN10', 190, 9, 31500)`,
+      [oppIds[0], brandIds[0], creatorIds[0], oppIds[4], brandIds[0], creatorIds[0]],
+    );
+
+    await tx.query(
+      `INSERT INTO competitor_ads (brand_id, competitor_name, platform, niche, campaign_hook, estimated_spend_rs, estimated_reach, ad_url, status)
+       VALUES
+         (?, 'Noise Audio', 'Instagram Reels', 'Tech & Gadgets', 'Monsoon Buds Bass Test 30s Creator Blitz', 180000, 420000, 'https://instagram.com', 'active'),
+         (?, 'JBL India', 'YouTube Shorts', 'Tech & Gadgets', 'Campus Commute ANC Challenge with Tech Creators', 320000, 780000, 'https://youtube.com', 'active')`,
+      [brandIds[0], brandIds[0]],
+    );
+
+    await tx.query(
+      "INSERT INTO audit_logs (actor_user_id, action, entity_type, entity_id, details) VALUES (?, 'seed_initialized', 'system', '0', 'Demo data seeded')",
       [adminId],
     );
   });

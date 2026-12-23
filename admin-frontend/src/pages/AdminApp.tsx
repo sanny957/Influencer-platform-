@@ -54,14 +54,14 @@ type AdminTab =
   | "reports";
 
 const ADMIN_ROUTES: Record<AdminTab, string> = {
-  overview: "/admin",
-  influencers: "/admin/influencers",
-  brands: "/admin/brands",
-  opportunities: "/admin/opportunities",
-  pipeline: "/admin/pipeline",
-  gamification: "/admin/gamification",
-  referrals: "/admin/referrals",
-  reports: "/admin/reports",
+  overview: "/",
+  influencers: "/influencers",
+  brands: "/brands",
+  opportunities: "/opportunities",
+  pipeline: "/pipeline",
+  gamification: "/gamification",
+  referrals: "/referrals",
+  reports: "/reports",
 };
 
 const NAV_ITEMS: Array<{
@@ -373,6 +373,19 @@ export function AdminApp({
             overview={overview}
             busy={busy}
             onMarkAllRead={handleMarkAllRead}
+            onRunAlerts={() =>
+              void runMutation(async () => {
+                const res = await api<{ alertsCreated: number }>(
+                  "/api/admin/alerts/run",
+                  { method: "POST" },
+                );
+                invalidateCache("/api/admin/overview");
+                await loadOverview(true);
+                flash(
+                  `Alert check complete (${res.alertsCreated} new alert(s)).`,
+                );
+              })
+            }
           />
         )}
 
@@ -611,6 +624,16 @@ export function AdminApp({
                 downloadFile(
                   `/api/admin/reports/export${toQueryString(nextRange)}`,
                   "platform-revenue-report.csv",
+                ),
+              );
+            }}
+            onExportPdf={(nextRange) => {
+              if (!validateDateRange(nextRange)) return;
+              dateRangeRef.current = nextRange;
+              void runMutation(() =>
+                downloadFile(
+                  `/api/admin/reports/pdf${toQueryString(nextRange)}`,
+                  "platform-executive-report.pdf",
                 ),
               );
             }}
